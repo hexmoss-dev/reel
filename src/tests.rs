@@ -1,0 +1,627 @@
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    time::Duration,
+};
+
+use meridian_toolkit::{
+    OpenTarget, WindowGeometry, WindowState,
+    testing::AppDriver,
+    video::{LiveEncoderConfig, LiveVideoEncoder, VideoCodec, VideoEvent},
+};
+
+use crate::{
+    ActivePlayback, Message, Reel, Session,
+    state::{MediaSource, ReelState},
+    targets_to_messages,
+};
+
+fn new_driver(dir: &Path) -> AppDriver<Reel> {
+    let state_file = dir.join("state.json");
+    AppDriver::new(move |sender| Reel::new(sender, state_file, false))
+}
+
+fn mp4_box(kind: [u8; 4], body: &[u8]) -> Vec<u8> {
+    let size = (8 + body.len()) as u32;
+    [&size.to_be_bytes()[..], &kind, body].concat()
+}
+
+fn full_box(kind: [u8; 4], version: u8, flags: u32, body: &[u8]) -> Vec<u8> {
+    let mut full = Vec::with_capacity(4 + body.len());
+    full.push(version);
+    full.extend_from_slice(&flags.to_be_bytes()[1..]);
+    full.extend_from_slice(body);
+    mp4_box(kind, &full)
+}
+
+fn split_annex_b(data: &[u8]) -> Vec<&[u8]> {
+    let mut starts = Vec::new();
+    let mut i = 0;
+    while i + 3 <= data.len() {
+        if i + 4 <= data.len() && data[i..i + 4] == [0, 0, 0, 1] {
+            starts.push((i, 4));
+            i += 4;
+        } else if data[i..i + 3] == [0, 0, 1] {
+            starts.push((i, 3));
+            i += 3;
+        } else {
+            i += 1;
+        }
+    }
+    starts
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, &(pos, len))| {
+            let end = starts.get(idx + 1).map_or(data.len(), |&(next, _)| next);
+            let unit = &data[pos + len..end];
+            (!unit.is_empty()).then_some(unit)
+        })
+        .collect()
+}
+
+fn tkhd(track_id: u32, width: u32, height: u32) -> Vec<u8> {
+    let identity = [0x0001_0000_i32, 0, 0, 0, 0x0001_0000, 0, 0, 0, 0x4000_0000];
+    let mut body = vec![0_u8; 8];
+    body.extend_from_slice(&track_id.to_be_bytes());
+    body.extend_from_slice(&0_u32.to_be_bytes());
+    body.extend_from_slice(&0_u32.to_be_bytes());
+    body.extend_from_slice(&[0_u8; 16]);
+    for entry in identity {
+        body.extend_from_slice(&entry.to_be_bytes());
+    }
+    body.extend_from_slice(&(width << 16).to_be_bytes());
+    body.extend_from_slice(&(height << 16).to_be_bytes());
+    full_box(*b"tkhd", 0, 3, &body)
+}
+
+fn pack_iso639(lang: [u8; 3]) -> u16 {
+    (u16::from(lang[0].saturating_sub(0x60)) << 10)
+        | (u16::from(lang[1].saturating_sub(0x60)) << 5)
+        | u16::from(lang[2].saturating_sub(0x60))
+}
+
+fn sample_tables(
+    sample_desc: Vec<u8>,
+    sample_count: u32,
+    sample_delta: u32,
+    sizes: &[u32],
+    chunk_offset: u32,
+    keyframes: bool,
+) -> Vec<u8> {
+    let stts = full_box(
+        *b"stts",
+        0,
+        0,
+        &[
+            1_u32.to_be_bytes(),
+            sample_count.to_be_bytes(),
+            sample_delta.to_be_bytes(),
+        ]
+        .concat(),
+    );
+    let chunk_map = full_box(
+        *b"stsc",
+        0,
+        0,
+        &[
+            1_u32.to_be_bytes(),
+            1_u32.to_be_bytes(),
+            sample_count.to_be_bytes(),
+            1_u32.to_be_bytes(),
+        ]
+        .concat(),
+    );
+    let mut sz_body = Vec::with_capacity(8 + sizes.len() * 4);
+    sz_body.extend_from_slice(&0_u32.to_be_bytes());
+    sz_body.extend_from_slice(&sample_count.to_be_bytes());
+    for &sz in sizes {
+        sz_body.extend_from_slice(&sz.to_be_bytes());
+    }
+    let size_box = full_box(*b"stsz", 0, 0, &sz_body);
+    let offset_box = full_box(
+        *b"stco",
+        0,
+        0,
+        &[1_u32.to_be_bytes(), chunk_offset.to_be_bytes()].concat(),
+    );
+    let mut children = vec![sample_desc, stts];
+    if keyframes {
+        let mut sync = Vec::with_capacity(4 + (sample_count as usize) * 4);
+        sync.extend_from_slice(&sample_count.to_be_bytes());
+        for idx in 1..=sample_count {
+            sync.extend_from_slice(&idx.to_be_bytes());
+        }
+        children.push(full_box(*b"stss", 0, 0, &sync));
+    }
+    children.extend([chunk_map, size_box, offset_box]);
+    mp4_box(*b"stbl", &children.concat())
+}
+
+fn build_video_trak(
+    width: u32,
+    height: u32,
+    sps: &[u8],
+    pps: &[u8],
+    sizes: &[u32],
+    offset: u32,
+) -> Vec<u8> {
+    let mut avc_cfg = vec![1, 0x42, 0xc0, 0x1e, 0xff, 0xe1];
+    avc_cfg.extend_from_slice(&(sps.len() as u16).to_be_bytes());
+    avc_cfg.extend_from_slice(sps);
+    avc_cfg.push(1);
+    avc_cfg.extend_from_slice(&(pps.len() as u16).to_be_bytes());
+    avc_cfg.extend_from_slice(pps);
+
+    let mut visual = vec![0_u8; 24];
+    visual.extend_from_slice(&(width as u16).to_be_bytes());
+    visual.extend_from_slice(&(height as u16).to_be_bytes());
+    visual.extend_from_slice(&[0_u8; 50]);
+    visual.extend_from_slice(&mp4_box(*b"avcC", &avc_cfg));
+
+    let stsd = full_box(
+        *b"stsd",
+        0,
+        0,
+        &[1_u32.to_be_bytes().as_slice(), &mp4_box(*b"avc1", &visual)].concat(),
+    );
+    let count = sizes.len() as u32;
+    let stbl = sample_tables(stsd, count, 90_000, sizes, offset, true);
+    let mut mdhd = vec![0_u8; 8];
+    mdhd.extend_from_slice(&90_000_u32.to_be_bytes());
+    mdhd.extend_from_slice(&(count * 90_000).to_be_bytes());
+    mdhd.extend_from_slice(&[0_u8; 4]);
+    let hdlr = full_box(
+        *b"hdlr",
+        0,
+        0,
+        &[&[0_u8; 4][..], b"vide", &[0_u8; 12]].concat(),
+    );
+    let mdia = mp4_box(
+        *b"mdia",
+        &[
+            full_box(*b"mdhd", 0, 0, &mdhd),
+            hdlr,
+            mp4_box(*b"minf", &stbl),
+        ]
+        .concat(),
+    );
+    mp4_box(*b"trak", &[tkhd(1, width, height), mdia].concat())
+}
+
+fn build_opus_trak(track_id: u32, lang: [u8; 3], size: u32, offset: u32) -> Vec<u8> {
+    let mut dops = vec![0_u8, 2];
+    dops.extend_from_slice(&312_u16.to_be_bytes());
+    dops.extend_from_slice(&48_000_u32.to_be_bytes());
+    dops.extend_from_slice(&0_i16.to_be_bytes());
+    dops.push(0);
+
+    let mut entry = vec![0_u8; 16];
+    entry.extend_from_slice(&2_u16.to_be_bytes());
+    entry.extend_from_slice(&16_u16.to_be_bytes());
+    entry.extend_from_slice(&0_u32.to_be_bytes());
+    entry.extend_from_slice(&(48_000_u32 << 16).to_be_bytes());
+    entry.extend_from_slice(&mp4_box(*b"dOps", &dops));
+
+    let stsd = full_box(
+        *b"stsd",
+        0,
+        0,
+        &[1_u32.to_be_bytes().as_slice(), &mp4_box(*b"Opus", &entry)].concat(),
+    );
+    let stbl = sample_tables(stsd, 1, 960, &[size], offset, false);
+    let mut mdhd = vec![0_u8; 8];
+    mdhd.extend_from_slice(&48_000_u32.to_be_bytes());
+    mdhd.extend_from_slice(&960_u32.to_be_bytes());
+    mdhd.extend_from_slice(&pack_iso639(lang).to_be_bytes());
+    mdhd.extend_from_slice(&0_u16.to_be_bytes());
+    let hdlr = full_box(
+        *b"hdlr",
+        0,
+        0,
+        &[&[0_u8; 4][..], b"soun", &[0_u8; 12]].concat(),
+    );
+    let mdia = mp4_box(
+        *b"mdia",
+        &[
+            full_box(*b"mdhd", 0, 0, &mdhd),
+            hdlr,
+            mp4_box(*b"minf", &stbl),
+        ]
+        .concat(),
+    );
+    mp4_box(*b"trak", &[tkhd(track_id, 0, 0), mdia].concat())
+}
+
+fn build_tx3g_trak(track_id: u32, lang: [u8; 3], size: u32, offset: u32) -> Vec<u8> {
+    let stsd = full_box(
+        *b"stsd",
+        0,
+        0,
+        &[&1_u32.to_be_bytes()[..], &mp4_box(*b"tx3g", &[0_u8; 8])].concat(),
+    );
+    let stbl = sample_tables(stsd, 1, 3_000, &[size], offset, false);
+    let mut mdhd = vec![0_u8; 8];
+    mdhd.extend_from_slice(&1_000_u32.to_be_bytes());
+    mdhd.extend_from_slice(&3_000_u32.to_be_bytes());
+    mdhd.extend_from_slice(&pack_iso639(lang).to_be_bytes());
+    mdhd.extend_from_slice(&0_u16.to_be_bytes());
+    let hdlr = full_box(
+        *b"hdlr",
+        0,
+        0,
+        &[&[0_u8; 4][..], b"sbtl", &[0_u8; 12], b"Embedded\0"].concat(),
+    );
+    let mdia = mp4_box(
+        *b"mdia",
+        &[
+            full_box(*b"mdhd", 0, 0, &mdhd),
+            hdlr,
+            mp4_box(*b"minf", &stbl),
+        ]
+        .concat(),
+    );
+    mp4_box(*b"trak", &[tkhd(track_id, 0, 0), mdia].concat())
+}
+
+fn write_test_mp4(dir: &Path, name: &str) -> PathBuf {
+    let width = 64;
+    let height = 64;
+    let mut encoder = LiveVideoEncoder::open(LiveEncoderConfig {
+        codec: VideoCodec::H264,
+        width,
+        height,
+        fps: 1,
+        bitrate_bps: 200_000,
+    })
+    .expect("H.264 encoder opens");
+    let rgba = vec![80_u8; (width * height * 4) as usize];
+
+    let mut sps = Vec::new();
+    let mut pps = Vec::new();
+    let mut video_payload = Vec::new();
+    let mut video_sizes = Vec::new();
+
+    for idx in 0..3_u64 {
+        encoder.request_keyframe();
+        let frame = encoder
+            .encode_rgba(&rgba, (width * 4) as usize, Duration::from_secs(idx))
+            .expect("encodes frame");
+        let start_len = video_payload.len();
+        for unit in split_annex_b(&frame.data) {
+            let nal_type = unit[0] & 0x1F;
+            match nal_type {
+                7 => sps = unit.to_vec(),
+                8 => pps = unit.to_vec(),
+                _ => {
+                    video_payload.extend_from_slice(&(unit.len() as u32).to_be_bytes());
+                    video_payload.extend_from_slice(unit);
+                }
+            }
+        }
+        video_sizes.push((video_payload.len() - start_len) as u32);
+    }
+
+    let opus_silence = [0xF8_u8, 0xFF, 0xFE];
+    let sub_text = b"Embedded caption";
+    let mut sub_sample = Vec::new();
+    sub_sample.extend_from_slice(&(sub_text.len() as u16).to_be_bytes());
+    sub_sample.extend_from_slice(sub_text);
+
+    let ftyp = mp4_box(*b"ftyp", b"isom\0\0\0\x01isomavc1");
+    let video_offset = (ftyp.len() + 8) as u32;
+    let audio1_offset = video_offset + video_payload.len() as u32;
+    let audio2_offset = audio1_offset + opus_silence.len() as u32;
+    let sub_offset = audio2_offset + opus_silence.len() as u32;
+
+    let mut mdat_body = Vec::new();
+    mdat_body.extend_from_slice(&video_payload);
+    mdat_body.extend_from_slice(&opus_silence);
+    mdat_body.extend_from_slice(&opus_silence);
+    mdat_body.extend_from_slice(&sub_sample);
+    let mdat = mp4_box(*b"mdat", &mdat_body);
+
+    let mut mvhd = vec![0_u8; 8];
+    mvhd.extend_from_slice(&1_000_u32.to_be_bytes());
+    mvhd.extend_from_slice(&3_000_u32.to_be_bytes());
+    mvhd.extend_from_slice(&0x0001_0000_u32.to_be_bytes());
+    mvhd.extend_from_slice(&0x0100_u16.to_be_bytes());
+    mvhd.extend_from_slice(&[0_u8; 10]);
+    for entry in [0x0001_0000_i32, 0, 0, 0, 0x0001_0000, 0, 0, 0, 0x4000_0000] {
+        mvhd.extend_from_slice(&entry.to_be_bytes());
+    }
+    mvhd.extend_from_slice(&[0_u8; 24]);
+    mvhd.extend_from_slice(&5_u32.to_be_bytes());
+
+    let moov = mp4_box(
+        *b"moov",
+        &[
+            full_box(*b"mvhd", 0, 0, &mvhd),
+            build_video_trak(width, height, &sps, &pps, &video_sizes, video_offset),
+            build_opus_trak(2, *b"eng", opus_silence.len() as u32, audio1_offset),
+            build_opus_trak(3, *b"ukr", opus_silence.len() as u32, audio2_offset),
+            build_tx3g_trak(4, *b"eng", sub_sample.len() as u32, sub_offset),
+        ]
+        .concat(),
+    );
+
+    let path = dir.join(name);
+    fs::write(&path, [ftyp, mdat, moov].concat()).unwrap();
+    path
+}
+
+#[test]
+fn start_page_shows_empty_actions_when_no_recents() {
+    let dir = tempfile::tempdir().unwrap();
+    let driver = new_driver(dir.path());
+    assert!(driver.shows("Watch a Video"), "{:?}", driver.texts());
+    assert!(driver.shows("Open File…"));
+    assert!(driver.shows("Open URL…"));
+}
+
+#[test]
+fn start_page_renders_recents_with_resume_and_supports_remove_and_clear() {
+    let dir = tempfile::tempdir().unwrap();
+    let state_file = dir.path().join("state.json");
+    let mut persisted = ReelState::default();
+    let file_src = MediaSource::File {
+        path: PathBuf::from("/videos/autumn.mkv"),
+    };
+    let url_src = MediaSource::Url {
+        url: "https://media.example.org/watch/trailer.mp4".to_owned(),
+    };
+    persisted.record_open(&file_src, "Autumn Trip");
+    persisted.record_progress(
+        &file_src,
+        "Autumn Trip",
+        Duration::from_secs(125),
+        Duration::from_mins(10),
+        false,
+    );
+    persisted.record_open(&url_src, "Trailer");
+    persisted.save(&state_file);
+
+    let mut driver = new_driver(dir.path());
+    assert!(driver.shows("Recent"), "{:?}", driver.texts());
+    assert!(driver.shows("2 items"), "{:?}", driver.texts());
+    assert!(driver.shows("Autumn Trip"), "{:?}", driver.texts());
+    assert!(
+        driver
+            .texts()
+            .iter()
+            .any(|text| text.contains("Resume at 2:05")),
+        "{:?}",
+        driver.texts()
+    );
+    assert!(driver.shows("Trailer"));
+
+    driver.send(Message::RemoveRecent(url_src));
+    assert!(driver.shows("1 item"), "{:?}", driver.texts());
+    assert!(!driver.shows("Trailer"));
+
+    driver.press("Clear Recent");
+    assert!(driver.with(|reel| reel.state.recents.is_empty()));
+    assert!(driver.shows("Watch a Video"), "{:?}", driver.texts());
+}
+
+#[test]
+fn open_url_dialog_opens_validates_and_cancels_cleanly() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut driver = new_driver(dir.path());
+
+    driver.shortcut("<Control>l");
+    assert!(driver.with(|reel| reel.url_dialog_open));
+    assert!(driver.shows("Open URL"), "{:?}", driver.texts());
+
+    driver.type_into("Video or stream URL", "not-a-url");
+    driver.press("Open");
+    // Dialog stays open on invalid URL.
+    assert!(driver.with(|reel| reel.url_dialog_open));
+
+    driver.press("Cancel");
+    assert!(!driver.with(|reel| reel.url_dialog_open));
+}
+
+#[test]
+fn playback_loads_tracks_speed_and_fullscreen_toggles() {
+    let dir = tempfile::tempdir().unwrap();
+    let video = write_test_mp4(dir.path(), "clip.mp4");
+    fs::write(
+        dir.path().join("clip.uk.srt"),
+        "1\n00:00:00,000 --> 00:00:02,000\nSidecar line\n",
+    )
+    .unwrap();
+
+    let mut driver = new_driver(dir.path());
+    driver.send(Message::OpenSource(MediaSource::File { path: video }));
+    driver.run_until("video player opened and subtitles loaded", |d| {
+        d.with(|reel| match &reel.session {
+            Session::Playing(active) => {
+                active.state.audio_tracks.len() == 2 && active.state.subtitle_tracks.len() == 2
+            }
+            _ => false,
+        })
+    });
+
+    assert!(driver.shows("1x"), "{:?}", driver.texts());
+    assert!(
+        !driver.shows("1.0x"),
+        "duplicate top-toolbar speed button must not be rendered"
+    );
+    driver.send(Message::Video(VideoEvent::SetRate(1.75)));
+    assert!(
+        driver.with(|reel| match &reel.session {
+            Session::Playing(active) => (active.player.rate() - 1.75).abs() < 0.01,
+            _ => false,
+        }),
+        "speed should update to 1.75x"
+    );
+    assert!(driver.shows("1.75x"), "{:?}", driver.texts());
+
+    driver.send(Message::Video(VideoEvent::SelectAudioTrack(1)));
+    driver.send(Message::Video(VideoEvent::SelectSubtitleTrack(None)));
+    assert!(driver.with(|reel| match &reel.session {
+        Session::Playing(active) => active.player.state().active_subtitle_track.is_none(),
+        _ => false,
+    }));
+
+    // Fullscreen toggle via shortcut, F11, and Escape exit.
+    driver.shortcut("f");
+    assert_eq!(driver.fullscreen_asked(), Some(true));
+    assert!(driver.with(|reel| reel.fullscreen));
+
+    driver.shortcut("Escape");
+    assert_eq!(driver.fullscreen_asked(), Some(false));
+    assert!(!driver.with(|reel| reel.fullscreen));
+
+    driver.shortcut("F11");
+    assert_eq!(driver.fullscreen_asked(), Some(true));
+    let mut state = WindowState::default();
+    state.fullscreen = false;
+    driver.send(Message::WindowChanged(
+        WindowGeometry::new(960.0, 600.0).state(state),
+    ));
+    assert!(!driver.with(|reel| reel.fullscreen));
+
+    driver.send(Message::BackToStart);
+    assert!(driver.with(|reel| matches!(reel.session, Session::Start)));
+    assert!(driver.shows("clip"), "{:?}", driver.texts());
+}
+
+#[test]
+fn program_on_open_maps_paths_file_uris_and_urls() {
+    let targets = vec![
+        OpenTarget::Path(PathBuf::from("/videos/movie.mkv")),
+        OpenTarget::Uri("file:///videos/movie.en.srt".to_owned()),
+        OpenTarget::Uri("https://media.example.org/stream.m3u8".to_owned()),
+    ];
+    let messages = targets_to_messages(&targets);
+    assert_eq!(messages.len(), 1);
+    let Message::HandleDroppedSources(sources) = &messages[0] else {
+        panic!("expected HandleDroppedSources");
+    };
+    assert_eq!(
+        sources,
+        &vec![
+            MediaSource::File {
+                path: PathBuf::from("/videos/movie.mkv")
+            },
+            MediaSource::File {
+                path: PathBuf::from("/videos/movie.en.srt")
+            },
+            MediaSource::Url {
+                url: "https://media.example.org/stream.m3u8".to_owned()
+            },
+        ]
+    );
+}
+
+#[test]
+fn paste_shortcut_and_external_subtitle_drop_work_in_app_driver() {
+    let dir = tempfile::tempdir().unwrap();
+    let video = write_test_mp4(dir.path(), "pasted.mp4");
+    let extra_sub = dir.path().join("external.ass");
+    fs::write(
+        &extra_sub,
+        "[Script Info]\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\nDialogue: 0,0:00:00.00,0:00:02.00,Default,,0,0,0,,{\\b1}Pasted sub{\\b0}\n",
+    )
+    .unwrap();
+
+    let mut driver = new_driver(dir.path());
+    driver.set_clipboard_text(Some(video.display().to_string()));
+    driver.shortcut("<Control>v");
+    driver.run_until("pasted video opens", |d| {
+        d.with(|reel| matches!(reel.session, Session::Playing(_)))
+    });
+
+    driver.send(Message::HandleDroppedSources(vec![MediaSource::File {
+        path: extra_sub,
+    }]));
+    driver.run_until("external ASS subtitle attached", |d| {
+        d.with(|reel| match &reel.session {
+            Session::Playing(active) => active
+                .state
+                .subtitle_tracks
+                .iter()
+                .any(|track| track.label == "external.ass"),
+            _ => false,
+        })
+    });
+}
+
+#[test]
+fn failed_open_does_not_record_recent_and_player_state_triggers_redraw() {
+    let dir = tempfile::tempdir().unwrap();
+    let missing = dir.path().join("does-not-exist.mp4");
+    let mut driver = new_driver(dir.path());
+
+    driver.send(Message::ClearRecents);
+    assert!(!driver.shows("Recent history cleared"));
+
+    driver.send(Message::OpenSource(MediaSource::File { path: missing }));
+    driver.run_until("error shown", |d| {
+        d.with(|reel| matches!(reel.session, Session::Error { .. }))
+    });
+    assert!(driver.shows("Could Not Open Video"));
+    assert!(
+        driver.with(|reel| reel.state.recents.is_empty()),
+        "failed opens must not pollute recent history"
+    );
+
+    let video = write_test_mp4(dir.path(), "ok.mp4");
+    driver.send(Message::OpenSource(MediaSource::File { path: video }));
+    driver.run_until("playing", |d| {
+        d.with(|reel| matches!(reel.session, Session::Playing(_)))
+    });
+    assert_eq!(driver.with(|reel| reel.state.recents.len()), 1);
+
+    let (generation, source, title, player, current_state) =
+        driver.with(|reel| match &reel.session {
+            Session::Playing(active) => (
+                active.generation,
+                active.source.clone(),
+                active.title.clone(),
+                active.player.clone(),
+                active.state.clone(),
+            ),
+            _ => panic!("expected playing"),
+        });
+
+    let mut app = Reel::new(driver.sender(), dir.path().join("state2.json"), false);
+    let controls_visible = player.controls_visible();
+    app.session = Session::Playing(Box::new(ActivePlayback {
+        generation,
+        source,
+        title,
+        player,
+        state: current_state.clone(),
+        controls_visible,
+        last_saved_at: std::time::Instant::now(),
+    }));
+
+    assert!(
+        !meridian_toolkit::App::update_changed(
+            &mut app,
+            Message::PlayerState(current_state.clone())
+        ),
+        "identical PlayerState must not trigger a redraw"
+    );
+
+    let mut pos_next = current_state.clone();
+    pos_next.position = current_state.position + Duration::from_millis(500);
+    assert!(
+        meridian_toolkit::App::update_changed(&mut app, Message::PlayerState(pos_next.clone())),
+        "position updates must trigger a redraw for elapsed time, seek bar, and auto-hide"
+    );
+
+    let mut sub_next = pos_next.clone();
+    sub_next.subtitle_lines = vec!["Hello world".to_owned()];
+    assert!(
+        meridian_toolkit::App::update_changed(&mut app, Message::PlayerState(sub_next.clone())),
+        "subtitle cue updates must trigger a redraw"
+    );
+
+    assert!(
+        !meridian_toolkit::App::update_changed(&mut app, Message::PlayerState(sub_next)),
+        "repeating the same PlayerState must not trigger a redraw"
+    );
+}

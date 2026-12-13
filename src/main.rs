@@ -1,0 +1,972 @@
+//! Reel: video player of the Meridian desktop with hardware-accelerated decode,
+//! HTTP/HLS and `yt-dlp` streaming, sidecar and embedded subtitles, resume
+//! history, MPRIS2 controls, and playback sleep inhibition.
+
+mod i18n;
+mod playback;
+mod state;
+mod subtitles;
+mod ui;
+mod url;
+
+use std::{
+    path::PathBuf,
+    process::ExitCode,
+    sync::Arc,
+    time::{Duration, Instant},
+};
+
+use meridian_toolkit::{
+    files,
+    prelude::*,
+    video::{StreamOptions, StreamSource, VideoEvent, VideoMetadata, VideoPlayer, VideoState},
+};
+
+use crate::{
+    playback::{is_subtitle_path, mpris_identity},
+    state::{MediaSource, ReelState},
+    subtitles::LoadedSubtitle,
+    url::{RemoteSubtitle, ResolvedStream, UrlKind, YT_DLP_TIMEOUT},
+};
+
+const ID: &str = "io.github.meridian_de.reel";
+const PROGRESS_SAVE_INTERVAL: Duration = Duration::from_secs(5);
+
+fn main() -> ExitCode {
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::builder()
+                .with_default_directive(tracing_subscriber::filter::LevelFilter::WARN.into())
+                .from_env_lossy(),
+        )
+        .with_writer(std::io::stderr)
+        .init();
+
+    let translators = tr!("translator-credits");
+    let translators = if translators == "translator-credits" {
+        String::new()
+    } else {
+        translators
+    };
+    let about = About::default()
+        .icon(ID)
+        .name("Reel")
+        .version(env!("CARGO_PKG_VERSION"))
+        .developer("sachesi")
+        .website("https://github.com/meridian-de/reel")
+        .issues("https://github.com/meridian-de/reel/issues")
+        .license("GPL-3.0-or-later")
+        .copyright("© sachesi")
+        .comments(tr!("about-summary"))
+        .translators(translators);
+
+    Program::new(ID)
+        .name("Reel")
+        .size(960, 600)
+        .min_size(400, 320)
+        .about(about)
+        .on_open(targets_to_messages)
+        .run(|sender| Reel::new(sender, default_state_file(), true))
+}
+
+/// Maps CLI arguments and second-instance `Program::on_open` targets into messages.
+pub(crate) fn targets_to_messages(targets: &[OpenTarget]) -> Vec<Message> {
+    let sources: Vec<MediaSource> = targets
+        .iter()
+        .filter_map(MediaSource::from_open_target)
+        .collect();
+    if sources.is_empty() {
+        Vec::new()
+    } else {
+        vec![Message::HandleDroppedSources(sources)]
+    }
+}
+
+#[derive(Clone)]
+pub enum Message {
+    OpenSource(MediaSource),
+    HandleDroppedSources(Vec<MediaSource>),
+    DropHover,
+    ChooseFile,
+    FileChosen(Result<Vec<PathBuf>, String>),
+    ChooseSubtitleFile,
+    SubtitleFileChosen(Result<Vec<PathBuf>, String>),
+    ShowUrlDialog,
+    CloseUrlDialog,
+    UrlInputChanged(String),
+    SubmitUrlDialog,
+    Paste,
+    ClipboardFilesRead(Option<ClipboardFiles>),
+    ClipboardTextRead(Option<String>),
+    UrlResolved {
+        generation: u64,
+        source: MediaSource,
+        fallback_error: Option<String>,
+        result: Result<Arc<ResolvedStream>, String>,
+    },
+    PlayerOpened {
+        open: Box<OpenRequest>,
+        result: Result<VideoPlayer, String>,
+    },
+    LocalSubtitlesReady {
+        generation: u64,
+        tracks: Vec<LoadedSubtitle>,
+    },
+    ExternalSubtitleReady {
+        generation: u64,
+        result: Result<LoadedSubtitle, String>,
+    },
+    Video(VideoEvent),
+    PlayerState(VideoState),
+    ToggleFullscreen,
+    ExitFullscreen,
+    BackToStart,
+    RemoveRecent(MediaSource),
+    ClearRecents,
+    WindowChanged(WindowGeometry),
+    CloseRequested,
+}
+
+#[derive(Clone)]
+pub struct OpenRequest {
+    pub generation: u64,
+    pub source: MediaSource,
+    pub title: String,
+    pub resume_at: Duration,
+    pub remote_subtitles: Vec<RemoteSubtitle>,
+    pub tried_yt_dlp: bool,
+}
+
+pub struct ActivePlayback {
+    pub generation: u64,
+    pub source: MediaSource,
+    pub title: String,
+    pub player: VideoPlayer,
+    pub state: VideoState,
+    pub controls_visible: bool,
+    pub last_saved_at: Instant,
+}
+
+pub enum Session {
+    Start,
+    Loading {
+        generation: u64,
+        source: MediaSource,
+        title: String,
+        resolving_url: bool,
+    },
+    Error {
+        source: MediaSource,
+        title: String,
+        message: String,
+    },
+    Playing(Box<ActivePlayback>),
+}
+
+pub struct Reel {
+    sender: Sender<Message>,
+    state_file: PathBuf,
+    mpris_enabled: bool,
+    pub(crate) state: ReelState,
+    pub(crate) session: Session,
+    pub(crate) fullscreen: bool,
+    pub(crate) url_dialog_open: bool,
+    pub(crate) url_input: String,
+    generation: u64,
+    active_task: Option<Task>,
+    subtitle_task: Option<Task>,
+    chooser_task: Option<Task>,
+}
+
+impl Reel {
+    pub(crate) fn new(sender: Sender<Message>, state_file: PathBuf, mpris_enabled: bool) -> Self {
+        let state = ReelState::load(&state_file);
+        Self {
+            sender,
+            state_file,
+            mpris_enabled,
+            state,
+            session: Session::Start,
+            fullscreen: false,
+            url_dialog_open: false,
+            url_input: String::new(),
+            generation: 0,
+            active_task: None,
+            subtitle_task: None,
+            chooser_task: None,
+        }
+    }
+
+    fn apply(&mut self, message: Message) -> bool {
+        match message {
+            Message::DropHover => return false,
+            Message::OpenSource(source) => self.open_source(source),
+            Message::HandleDroppedSources(sources) => self.handle_sources(sources),
+            Message::ChooseFile => {
+                self.open_video_chooser();
+                return false;
+            }
+            Message::FileChosen(result) => return self.on_file_chosen(result),
+            Message::ChooseSubtitleFile => {
+                self.open_subtitle_chooser();
+                return false;
+            }
+            Message::SubtitleFileChosen(result) => return self.on_subtitle_chosen(result),
+            Message::ShowUrlDialog => {
+                self.url_dialog_open = true;
+                self.url_input.clear();
+                self.sender.focus("url-entry");
+            }
+            Message::CloseUrlDialog => {
+                self.url_dialog_open = false;
+            }
+            Message::UrlInputChanged(text) => {
+                self.url_input = text;
+            }
+            Message::SubmitUrlDialog => self.submit_url_dialog(),
+            Message::Paste => {
+                self.request_paste();
+                return false;
+            }
+            Message::ClipboardFilesRead(files) => return self.on_clipboard_files(files),
+            Message::ClipboardTextRead(text) => return self.on_clipboard_text(text.as_deref()),
+            other => return self.apply_playback(other),
+        }
+        true
+    }
+
+    fn apply_playback(&mut self, message: Message) -> bool {
+        match message {
+            Message::UrlResolved {
+                generation,
+                source,
+                fallback_error,
+                result,
+            } => self.on_url_resolved(generation, source, fallback_error, result),
+            Message::PlayerOpened { open, result } => self.on_player_opened(*open, result),
+            Message::LocalSubtitlesReady { generation, tracks } => {
+                self.attach_local_subtitles(generation, tracks)
+            }
+            Message::ExternalSubtitleReady { generation, result } => {
+                self.attach_external_subtitle(generation, result)
+            }
+            Message::Video(event) => self.apply_video_event(event),
+            Message::PlayerState(state) => self.on_player_state(state),
+            other => self.apply_window(other),
+        }
+    }
+
+    fn apply_window(&mut self, message: Message) -> bool {
+        match message {
+            Message::ToggleFullscreen => self.set_fullscreen(!self.fullscreen),
+            Message::ExitFullscreen => {
+                if !self.fullscreen {
+                    return false;
+                }
+                self.set_fullscreen(false);
+            }
+            Message::BackToStart => self.return_to_start(),
+            Message::RemoveRecent(source) => {
+                if !self.state.remove_recent(&source) {
+                    return false;
+                }
+                self.save_state_async();
+            }
+            Message::ClearRecents => {
+                if self.state.recents.is_empty() {
+                    return false;
+                }
+                self.state.clear_recents();
+                self.save_state_async();
+                self.sender.toast(tr!("toast-recents-cleared"));
+            }
+            Message::WindowChanged(geometry) => {
+                if self.fullscreen == geometry.state.fullscreen {
+                    return false;
+                }
+                self.fullscreen = geometry.state.fullscreen;
+            }
+            Message::CloseRequested => {
+                self.save_active_progress_sync();
+                self.sender.close();
+                return false;
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    fn handle_sources(&mut self, sources: Vec<MediaSource>) {
+        let mut video_source = None;
+        let mut subtitle_paths = Vec::new();
+        for source in sources {
+            if let Some(path) = source.as_path()
+                && is_subtitle_path(path)
+            {
+                subtitle_paths.push(path.to_path_buf());
+            } else if video_source.is_none() {
+                video_source = Some(source);
+            }
+        }
+        if let Some(source) = video_source {
+            self.open_source(source);
+        }
+        for path in subtitle_paths {
+            self.load_external_subtitle_path(path);
+        }
+    }
+
+    fn open_source(&mut self, source: MediaSource) {
+        self.save_active_progress();
+        self.stop_active_player();
+
+        self.generation = self.generation.wrapping_add(1);
+        let generation = self.generation;
+        let title = source.fallback_title();
+        let resume_at = self.state.resume_position(&source);
+
+        match &source {
+            MediaSource::File { path } => {
+                let path = path.clone();
+                self.session = Session::Loading {
+                    generation,
+                    source: source.clone(),
+                    title: title.clone(),
+                    resolving_url: false,
+                };
+                let sink = self.sender.frame_sink();
+                self.active_task = Some(self.sender.spawn(async move {
+                    let result = VideoPlayer::open_async(&path, sink)
+                        .await
+                        .map_err(|err| err.to_string());
+                    Message::PlayerOpened {
+                        open: Box::new(OpenRequest {
+                            generation,
+                            source,
+                            title,
+                            resume_at,
+                            remote_subtitles: Vec::new(),
+                            tried_yt_dlp: true,
+                        }),
+                        result,
+                    }
+                }));
+            }
+            MediaSource::Url { url } => {
+                self.open_url_source(generation, source.clone(), url, title);
+            }
+        }
+    }
+
+    fn open_url_source(&mut self, generation: u64, source: MediaSource, url: &str, title: String) {
+        match url::classify_url(url) {
+            Ok(UrlKind::DirectMedia) => {
+                let resume_at = self.state.resume_position(&source);
+                self.session = Session::Loading {
+                    generation,
+                    source: source.clone(),
+                    title: title.clone(),
+                    resolving_url: false,
+                };
+                let url_owned = url.to_owned();
+                let options = StreamOptions::new()
+                    .title(title.clone())
+                    .start_at(resume_at);
+                let sink = self.sender.frame_sink();
+                self.active_task = Some(self.sender.spawn(async move {
+                    let result = VideoPlayer::open_url(url_owned, options, sink)
+                        .await
+                        .map_err(|err| err.to_string());
+                    Message::PlayerOpened {
+                        open: Box::new(OpenRequest {
+                            generation,
+                            source,
+                            title,
+                            resume_at,
+                            remote_subtitles: Vec::new(),
+                            tried_yt_dlp: false,
+                        }),
+                        result,
+                    }
+                }));
+            }
+            Ok(UrlKind::WebPage) => {
+                self.start_yt_dlp_resolution(generation, source, url.to_owned(), title, None);
+            }
+            Err(error) => {
+                self.session = Session::Error {
+                    source,
+                    title,
+                    message: error.to_string(),
+                };
+            }
+        }
+    }
+
+    fn start_yt_dlp_resolution(
+        &mut self,
+        generation: u64,
+        source: MediaSource,
+        url: String,
+        title: String,
+        fallback_error: Option<String>,
+    ) {
+        self.session = Session::Loading {
+            generation,
+            source: source.clone(),
+            title,
+            resolving_url: true,
+        };
+        self.active_task = Some(self.sender.spawn(async move {
+            let result = meridian_loop::off_thread(move || {
+                url::resolve_with_yt_dlp(&url, YT_DLP_TIMEOUT)
+                    .map(Arc::new)
+                    .map_err(|err| err.to_string())
+            })
+            .await
+            .unwrap_or_else(|_| Err("URL resolution worker stopped".to_owned()));
+            Message::UrlResolved {
+                generation,
+                source,
+                fallback_error,
+                result,
+            }
+        }));
+    }
+
+    fn on_url_resolved(
+        &mut self,
+        generation: u64,
+        source: MediaSource,
+        fallback_error: Option<String>,
+        result: Result<Arc<ResolvedStream>, String>,
+    ) -> bool {
+        if generation != self.generation {
+            return false;
+        }
+        let resolved = match result {
+            Ok(resolved) => resolved,
+            Err(message) => {
+                let display = fallback_error
+                    .map_or(message.clone(), |direct| format!("{direct} ({message})"));
+                self.session = Session::Error {
+                    title: source.fallback_title(),
+                    source,
+                    message: display,
+                };
+                return true;
+            }
+        };
+        let title = resolved.title.clone();
+        let resume_at = self.state.resume_position(&source);
+
+        self.session = Session::Loading {
+            generation,
+            source: source.clone(),
+            title: title.clone(),
+            resolving_url: false,
+        };
+        let stream_url = resolved.stream_url.clone();
+        let options = resolved.to_stream_options(resume_at);
+        let remote_subtitles = resolved.subtitles.clone();
+        let sink = self.sender.frame_sink();
+        self.active_task = Some(self.sender.spawn(async move {
+            let result = VideoPlayer::open_url(stream_url, options, sink)
+                .await
+                .map_err(|err| err.to_string());
+            Message::PlayerOpened {
+                open: Box::new(OpenRequest {
+                    generation,
+                    source,
+                    title,
+                    resume_at,
+                    remote_subtitles,
+                    tried_yt_dlp: true,
+                }),
+                result,
+            }
+        }));
+        true
+    }
+
+    fn on_player_opened(&mut self, open: OpenRequest, result: Result<VideoPlayer, String>) -> bool {
+        if open.generation != self.generation {
+            return false;
+        }
+        let player = match result {
+            Ok(player) => player,
+            Err(message) => {
+                if !open.tried_yt_dlp
+                    && let MediaSource::Url { url } = &open.source
+                {
+                    let url_owned = url.clone();
+                    self.start_yt_dlp_resolution(
+                        open.generation,
+                        open.source,
+                        url_owned,
+                        open.title,
+                        Some(message),
+                    );
+                    return true;
+                }
+                self.session = Session::Error {
+                    source: open.source,
+                    title: open.title,
+                    message,
+                };
+                return true;
+            }
+        };
+        self.state.record_open(&open.source, &open.title);
+        self.save_state_async();
+        player.set_volume(self.state.volume);
+        player.set_muted(self.state.muted);
+        if open.source.as_path().is_some() && open.resume_at > Duration::ZERO {
+            player.seek(open.resume_at);
+        }
+        if self.mpris_enabled {
+            player.enable_mpris(mpris_identity(ID));
+            player.set_metadata(VideoMetadata::new().title(open.title.clone()));
+        }
+        player.play();
+        self.spawn_subtitles_for_source(
+            open.generation,
+            &open.source,
+            &player,
+            open.remote_subtitles,
+        );
+
+        let state = player.state();
+        let controls_visible = player.controls_visible();
+        self.session = Session::Playing(Box::new(ActivePlayback {
+            generation: open.generation,
+            source: open.source,
+            title: open.title,
+            player,
+            state,
+            controls_visible,
+            last_saved_at: Instant::now(),
+        }));
+        true
+    }
+
+    fn spawn_subtitles_for_source(
+        &mut self,
+        generation: u64,
+        source: &MediaSource,
+        player: &VideoPlayer,
+        remote_subtitles: Vec<RemoteSubtitle>,
+    ) {
+        if let Some(path) = source.as_path() {
+            let path = path.to_path_buf();
+            self.subtitle_task = Some(self.sender.spawn(async move {
+                let tracks =
+                    meridian_loop::off_thread(move || subtitles::load_local_subtitles(&path))
+                        .await
+                        .unwrap_or_default();
+                Message::LocalSubtitlesReady { generation, tracks }
+            }));
+        } else if !remote_subtitles.is_empty() {
+            let sub_player = player.clone();
+            self.subtitle_task = Some(self.sender.spawn(async move {
+                for remote in remote_subtitles {
+                    if let Err(error) = sub_player
+                        .add_subtitle_url(
+                            StreamSource::new(remote.url),
+                            remote.label,
+                            remote.language,
+                        )
+                        .await
+                    {
+                        tracing::debug!("skipping remote subtitle: {error}");
+                    }
+                }
+                Message::PlayerState(sub_player.state())
+            }));
+        }
+    }
+
+    fn attach_local_subtitles(&mut self, generation: u64, tracks: Vec<LoadedSubtitle>) -> bool {
+        let Session::Playing(active) = &mut self.session else {
+            return false;
+        };
+        if active.generation != generation || tracks.is_empty() {
+            return false;
+        }
+        for track in tracks {
+            if let Err(error) =
+                active
+                    .player
+                    .add_subtitles(&track.content, track.label, track.language)
+            {
+                tracing::debug!("skipping malformed subtitle track: {error}");
+            }
+        }
+        active.state = active.player.state();
+        true
+    }
+
+    fn attach_external_subtitle(
+        &mut self,
+        generation: u64,
+        result: Result<LoadedSubtitle, String>,
+    ) -> bool {
+        let Session::Playing(active) = &mut self.session else {
+            return false;
+        };
+        if active.generation != generation {
+            return false;
+        }
+        match result {
+            Ok(track) => match active.player.add_subtitles(
+                &track.content,
+                track.label.clone(),
+                track.language,
+            ) {
+                Ok(idx) => {
+                    active.player.select_subtitle_track(Some(idx));
+                    active.state = active.player.state();
+                    self.sender
+                        .toast(tr!("toast-subtitle-loaded", label = track.label));
+                }
+                Err(error) => {
+                    self.sender
+                        .toast(tr!("toast-subtitle-failed", error = error.to_string()));
+                }
+            },
+            Err(error) => {
+                self.sender
+                    .toast(tr!("toast-subtitle-failed", error = error));
+            }
+        }
+        true
+    }
+
+    fn apply_video_event(&mut self, event: VideoEvent) -> bool {
+        let Session::Playing(active) = &mut self.session else {
+            return false;
+        };
+        active.player.apply(event);
+        active.state = active.player.state();
+        match event {
+            VideoEvent::SetVolume(vol) => {
+                self.state.volume = vol.clamp(0.0, 1.0);
+                self.save_state_async();
+            }
+            VideoEvent::ToggleMute => {
+                self.state.muted = active.state.muted;
+                self.save_state_async();
+            }
+            VideoEvent::TogglePlay | VideoEvent::Seek(_) => {
+                self.save_active_progress();
+            }
+            _ => {}
+        }
+        true
+    }
+
+    fn on_player_state(&mut self, next: VideoState) -> bool {
+        let Session::Playing(active) = &mut self.session else {
+            return false;
+        };
+        let was_playing = active.state.playing;
+        let was_ended = active.state.ended;
+        let controls_visible = active.player.controls_visible();
+        let changed = next != active.state || controls_visible != active.controls_visible;
+        active.state = next;
+        active.controls_visible = controls_visible;
+        self.state.volume = active.state.volume.clamp(0.0, 1.0);
+        self.state.muted = active.state.muted;
+
+        let should_save = (was_playing && !active.state.playing)
+            || (!was_ended && active.state.ended)
+            || active.last_saved_at.elapsed() >= PROGRESS_SAVE_INTERVAL;
+        if should_save {
+            self.save_active_progress();
+        }
+        changed
+    }
+
+    fn save_state_async(&self) {
+        let snapshot = self.state.clone();
+        let path = self.state_file.clone();
+        meridian_loop::spawn_off_thread(move || snapshot.save(&path));
+    }
+
+    fn record_active_progress(&mut self) -> bool {
+        let Session::Playing(active) = &mut self.session else {
+            return false;
+        };
+        let current = active.player.state();
+        self.state.volume = current.volume.clamp(0.0, 1.0);
+        self.state.muted = current.muted;
+        self.state.record_progress(
+            &active.source,
+            &active.title,
+            current.position,
+            current.duration,
+            current.ended,
+        );
+        active.last_saved_at = Instant::now();
+        true
+    }
+
+    fn save_active_progress(&mut self) {
+        if self.record_active_progress() {
+            self.save_state_async();
+        }
+    }
+
+    fn save_active_progress_sync(&mut self) {
+        if self.record_active_progress() {
+            self.state.save(&self.state_file);
+        }
+    }
+
+    fn stop_active_player(&mut self) {
+        self.active_task = None;
+        self.subtitle_task = None;
+        if let Session::Playing(active) = &self.session {
+            active.player.stop();
+        }
+    }
+
+    fn return_to_start(&mut self) {
+        self.save_active_progress();
+        self.stop_active_player();
+        self.generation = self.generation.wrapping_add(1);
+        self.session = Session::Start;
+        if self.fullscreen {
+            self.set_fullscreen(false);
+        }
+    }
+
+    fn set_fullscreen(&mut self, fullscreen: bool) {
+        self.fullscreen = fullscreen;
+        self.sender.fullscreen(fullscreen);
+    }
+
+    fn open_video_chooser(&mut self) {
+        let asked = files::Asked::new(tr!("dialog-open-file-title")).filter(
+            tr!("filter-video"),
+            ["video/*", "*.mkv", "*.mp4", "*.webm", "*.m3u8"],
+        );
+        self.chooser_task = Some(self.sender.spawn(async move {
+            let result = files::open(asked).await.map_err(|err| err.to_string());
+            Message::FileChosen(result)
+        }));
+    }
+
+    fn open_subtitle_chooser(&mut self) {
+        let asked = files::Asked::new(tr!("dialog-open-subtitle-title")).filter(
+            tr!("filter-subtitles"),
+            ["*.srt", "*.vtt", "*.ass", "*.ssa"],
+        );
+        self.chooser_task = Some(self.sender.spawn(async move {
+            let result = files::open(asked).await.map_err(|err| err.to_string());
+            Message::SubtitleFileChosen(result)
+        }));
+    }
+
+    fn on_file_chosen(&mut self, result: Result<Vec<PathBuf>, String>) -> bool {
+        self.chooser_task = None;
+        match result {
+            Ok(paths) => {
+                if let Some(first) = paths.into_iter().next() {
+                    self.open_source(MediaSource::File { path: first });
+                    return true;
+                }
+                false
+            }
+            Err(error) => {
+                self.sender.toast(tr!("toast-cannot-choose", error = error));
+                false
+            }
+        }
+    }
+
+    fn on_subtitle_chosen(&mut self, result: Result<Vec<PathBuf>, String>) -> bool {
+        self.chooser_task = None;
+        match result {
+            Ok(paths) => {
+                if let Some(first) = paths.into_iter().next() {
+                    self.load_external_subtitle_path(first);
+                }
+                false
+            }
+            Err(error) => {
+                self.sender.toast(tr!("toast-cannot-choose", error = error));
+                false
+            }
+        }
+    }
+
+    fn load_external_subtitle_path(&mut self, path: PathBuf) {
+        let Session::Playing(active) = &self.session else {
+            return;
+        };
+        let generation = active.generation;
+        self.subtitle_task = Some(self.sender.spawn(async move {
+            let result = meridian_loop::off_thread(move || {
+                subtitles::load_subtitle_file(&path, None).map_err(|err| err.to_string())
+            })
+            .await
+            .unwrap_or_else(|_| Err("subtitle loader worker stopped".to_owned()));
+            Message::ExternalSubtitleReady { generation, result }
+        }));
+    }
+
+    fn submit_url_dialog(&mut self) {
+        let trimmed = self.url_input.trim().to_owned();
+        if url::classify_url(&trimmed).is_err() {
+            self.sender.toast(tr!("toast-invalid-url"));
+            return;
+        }
+        self.url_dialog_open = false;
+        self.url_input.clear();
+        self.open_source(MediaSource::Url { url: trimmed });
+    }
+
+    fn request_paste(&self) {
+        self.sender
+            .read_clipboard_files(Message::ClipboardFilesRead);
+    }
+
+    fn on_clipboard_files(&mut self, files: Option<ClipboardFiles>) -> bool {
+        if let Some(files) = files {
+            let sources: Vec<MediaSource> = files
+                .uris
+                .iter()
+                .filter_map(|uri| MediaSource::parse_text(uri))
+                .collect();
+            if !sources.is_empty() {
+                self.handle_sources(sources);
+                return true;
+            }
+        }
+        self.sender.read_clipboard_text(Message::ClipboardTextRead);
+        false
+    }
+
+    fn on_clipboard_text(&mut self, text: Option<&str>) -> bool {
+        let Some(source) = text.and_then(MediaSource::parse_text) else {
+            self.sender.toast(tr!("toast-clipboard-empty"));
+            return false;
+        };
+        self.open_source(source);
+        true
+    }
+
+    fn menu(&self) -> Vec<Vec<MenuItem<Message>>> {
+        let mut open_section = vec![
+            MenuItem::new(tr!("action-open-file"), Message::ChooseFile),
+            MenuItem::new(tr!("action-open-url"), Message::ShowUrlDialog),
+            MenuItem::new(tr!("action-paste"), Message::Paste),
+        ];
+        if matches!(self.session, Session::Playing(_)) {
+            open_section.push(MenuItem::new(
+                tr!("action-load-subtitles"),
+                Message::ChooseSubtitleFile,
+            ));
+        }
+        let mut sections = vec![open_section];
+        if matches!(self.session, Session::Playing(_)) {
+            sections.push(vec![MenuItem::new(
+                tr!("action-back-to-start"),
+                Message::BackToStart,
+            )]);
+        } else if !self.state.recents.is_empty() {
+            sections.push(vec![
+                MenuItem::new(tr!("action-clear-recents"), Message::ClearRecents).destructive(),
+            ]);
+        }
+        sections
+    }
+
+    fn shortcuts() -> Vec<ShortcutSection> {
+        let pair = |label: String, keys: &[&str]| {
+            (
+                label,
+                keys.iter().map(|key| (*key).to_owned()).collect::<Vec<_>>(),
+            )
+        };
+        vec![ShortcutSection {
+            title: "Reel".to_owned(),
+            shortcuts: vec![
+                pair(tr!("shortcut-play-pause"), &["space"]),
+                pair(tr!("shortcut-seek-forward"), &["Right"]),
+                pair(tr!("shortcut-seek-backward"), &["Left"]),
+                pair(tr!("shortcut-volume-up"), &["Up"]),
+                pair(tr!("shortcut-volume-down"), &["Down"]),
+                pair(tr!("shortcut-mute"), &["m"]),
+                pair(tr!("shortcut-fullscreen"), &["f", "F11"]),
+                pair(tr!("shortcut-exit-fullscreen"), &["Escape"]),
+                pair(tr!("action-open-file"), &["<Control>o"]),
+                pair(tr!("action-open-url"), &["<Control>l"]),
+                pair(tr!("action-paste"), &["<Control>v"]),
+                pair(tr!("action-load-subtitles"), &["<Control><Shift>s"]),
+            ],
+        }]
+    }
+}
+
+impl App for Reel {
+    type Message = Message;
+
+    fn update(&mut self, message: Message) {
+        let _ = self.apply(message);
+    }
+
+    fn update_changed(&mut self, message: Message) -> bool {
+        self.apply(message)
+    }
+
+    fn subscriptions(&self, _cx: &Context) -> Vec<Subscription<Message>> {
+        match &self.session {
+            Session::Playing(active) => vec![active.player.updates().map(Message::PlayerState)],
+            _ => Vec::new(),
+        }
+    }
+
+    fn body(&self, _cx: &Context) -> Body<Message> {
+        let window_title = match &self.session {
+            Session::Start => "Reel".to_owned(),
+            Session::Loading { title, .. } | Session::Error { title, .. } => {
+                tr!("window-title", title = title.clone())
+            }
+            Session::Playing(active) => tr!("window-title", title = active.title.clone()),
+        };
+
+        let mut body = Body::page(ui::build_page(self))
+            .window_title(window_title)
+            .menu(self.menu())
+            .shortcuts(Self::shortcuts())
+            .on_window_change(Message::WindowChanged)
+            .on_close(Message::CloseRequested);
+
+        if self.url_dialog_open {
+            body = body.over([ui::open_url_dialog(&self.url_input)]);
+        } else {
+            body = body
+                .shortcut("<Control>o", Message::ChooseFile)
+                .shortcut("<Control>l", Message::ShowUrlDialog)
+                .shortcut("<Control>v", Message::Paste)
+                .shortcut("f", Message::ToggleFullscreen)
+                .shortcut("F11", Message::ToggleFullscreen);
+            if matches!(self.session, Session::Playing(_)) {
+                body = body.shortcut("<Control><Shift>s", Message::ChooseSubtitleFile);
+            }
+            if self.fullscreen {
+                body = body.shortcut("Escape", Message::ExitFullscreen);
+            }
+        }
+        body
+    }
+}
+
+fn default_state_file() -> PathBuf {
+    meridian_dirs::state_home().join(ID).join("state.json")
+}
+
+#[cfg(test)]
+mod tests;
