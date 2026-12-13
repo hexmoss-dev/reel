@@ -1,0 +1,16 @@
+[Desktop Entry]
+Name=Reel
+Name[uk]=Reel
+GenericName=Video Player
+GenericName[uk]=Відеопрогравач
+Comment=Watch videos
+Comment[uk]=Дивіться відео
+Exec=reel %U
+Icon=io.github.meridian_de.reel
+Terminal=false
+Type=Application
+Categories=AudioVideo;Video;Player;
+Keywords=Video;Movie;Film;Player;Stream;Subtitles;
+Keywords[uk]=Video;Movie;Film;Player;відео;фільм;кіно;програвач;субтитри;потік;
+MimeType=video/mp4;video/x-matroska;video/webm;video/quicktime;video/x-m4v;video/mp2t;application/vnd.apple.mpegurl;application/x-mpegurl;
+StartupNotify=true

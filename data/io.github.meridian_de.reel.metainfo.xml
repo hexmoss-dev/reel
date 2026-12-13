@@ -1,0 +1,56 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.meridian_de.reel</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-3.0-or-later</project_license>
+  <name>Reel</name>
+  <name xml:lang="uk">Reel</name>
+  <summary>Watch videos</summary>
+  <summary xml:lang="uk">Дивіться відео</summary>
+  <description>
+    <p>Reel is the video player of the Meridian desktop. Open local video files or network streams, switch audio and subtitle tracks, adjust playback speed, and pick up right where you left off from the start page.</p>
+    <p xml:lang="uk">Reel — відеопрогравач робочого столу Meridian. Відкривайте локальні відеофайли або мережеві потоки, перемикайте аудіодоріжки й субтитри, змінюйте швидкість відтворення та продовжуйте перегляд із того самого місця на стартовій сторінці.</p>
+    <ul>
+      <li>Plays H.264, H.265, and AV1 in MP4, Matroska, WebM, and HLS streams with GPU decoding and software fallback</li>
+      <li xml:lang="uk">Відтворює H.264, H.265 та AV1 у контейнерах MP4, Matroska, WebM і потоках HLS з апаратним декодуванням на GPU та програмним резервом</li>
+      <li>Opens files or URLs from the start page, command line, drag-and-drop, or clipboard paste, resolving web video links through yt-dlp when installed</li>
+      <li xml:lang="uk">Відкриває файли або посилання зі стартової сторінки, командного рядка, перетягуванням чи вставленням із буфера обміну, розв'язуючи вебпосилання через yt-dlp за його наявності</li>
+      <li>Supports sidecar SRT and WebVTT subtitles, embedded text tracks from Matroska and MP4, and ASS subtitles rendered as plain text</li>
+      <li xml:lang="uk">Підтримує зовнішні субтитри SRT і WebVTT, вбудовані текстові доріжки з Matroska й MP4 та субтитри ASS як звичайний текст</li>
+      <li>Auto-hiding controls while watching, fullscreen playback, speed presets from 0.5x to 2x, resume positions, MPRIS2 controls, and sleep inhibition during playback</li>
+      <li xml:lang="uk">Автоматичне приховування панелі керування під час перегляду, повноекранний режим, швидкість від 0.5x до 2x, збереження позиції, керування через MPRIS2 та блокування сну під час відтворення</li>
+    </ul>
+  </description>
+  <launchable type="desktop-id">io.github.meridian_de.reel.desktop</launchable>
+  <url type="homepage">https://github.com/meridian-de/reel</url>
+  <url type="bugtracker">https://github.com/meridian-de/reel/issues</url>
+  <url type="vcs-browser">https://github.com/meridian-de/reel</url>
+  <developer id="io.github.meridian_de">
+    <name>sachesi</name>
+    <name xml:lang="uk">sachesi</name>
+  </developer>
+  <branding>
+    <color type="primary" scheme_preference="light">#f2d6cc</color>
+    <color type="primary" scheme_preference="dark">#4b2839</color>
+  </branding>
+  <content_rating type="oars-1.1"/>
+  <provides>
+    <binary>reel</binary>
+  </provides>
+  <requires>
+    <display_length compare="ge">360</display_length>
+  </requires>
+  <supports>
+    <control>pointing</control>
+    <control>keyboard</control>
+    <control>touch</control>
+  </supports>
+  <releases>
+    <release version="0.1.0" date="2026-12-13">
+      <description>
+        <p>First standalone release of Reel for the Meridian desktop on meridian-toolkit 0.3.0 with GPU-accelerated video playback, HTTP and HLS streaming, yt-dlp link resolution, embedded and sidecar subtitles, audio and subtitle track switching, playback speed controls, resume history, MPRIS2 integration, sleep inhibition, and English and Ukrainian localization.</p>
+        <p xml:lang="uk">Перший окремий випуск Reel для робочого столу Meridian на базі meridian-toolkit 0.3.0 з апаратним відтворенням відео, потоками HTTP і HLS, підтримкою yt-dlp, вбудованими й зовнішніми субтитрами, перемиканням доріжок і швидкості, історією продовження перегляду, MPRIS2, блокуванням сну та англійською й українською локалізацією.</p>
+      </description>
+    </release>
+  </releases>
+</component>
