@@ -12,8 +12,13 @@ recent-count = { $count ->
    *[other] { $count } items
 }
 recent-resume-at = Resume at { $time }
+continue-watching = Continue Watching
+quick-open-heading = Open Video
+quick-open-hint = Drop a video or subtitle file anywhere, or paste with Ctrl+V.
 
 action-open = Open
+action-play = Play
+action-resume = Resume
 action-open-file = Open File…
 action-open-url = Open URL…
 action-paste = Paste Link or File
@@ -39,6 +44,7 @@ filter-subtitles = Subtitle files
 status-resolving-url = Resolving URL…
 status-opening-video = Opening video…
 error-open-title = Could Not Open Video
+error-playback-title = Playback Error
 
 toast-cannot-choose = Could not open file chooser: { $error }
 toast-invalid-url = Enter a valid http:// or https:// URL
@@ -53,5 +59,7 @@ shortcut-seek-backward = Seek backward 5 seconds
 shortcut-volume-up = Increase volume
 shortcut-volume-down = Decrease volume
 shortcut-mute = Mute or unmute
+shortcut-speed-up = Increase playback speed
+shortcut-speed-down = Decrease playback speed
 shortcut-fullscreen = Toggle fullscreen
 shortcut-exit-fullscreen = Exit fullscreen

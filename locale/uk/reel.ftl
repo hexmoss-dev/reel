@@ -13,8 +13,13 @@ recent-count = { $count ->
    *[other] { $count } записів
 }
 recent-resume-at = Продовжити з { $time }
+continue-watching = Продовжити перегляд
+quick-open-heading = Відкрити відео
+quick-open-hint = Перетягніть відео чи субтитри сюди або вставте через Ctrl+V.
 
 action-open = Відкрити
+action-play = Відтворити
+action-resume = Продовжити
 action-open-file = Відкрити файл…
 action-open-url = Відкрити URL…
 action-paste = Вставити посилання або файл
@@ -40,6 +45,7 @@ filter-subtitles = Файли субтитрів
 status-resolving-url = Розв'язання посилання…
 status-opening-video = Відкриття відео…
 error-open-title = Не вдалося відкрити відео
+error-playback-title = Помилка відтворення
 
 toast-cannot-choose = Не вдалося відкрити вибір файлу: { $error }
 toast-invalid-url = Введіть коректну адресу http:// або https://
@@ -54,5 +60,7 @@ shortcut-seek-backward = Перемотати назад на 5 секунд
 shortcut-volume-up = Збільшити гучність
 shortcut-volume-down = Зменшити гучність
 shortcut-mute = Вимкнути або ввімкнути звук
+shortcut-speed-up = Прискорити відтворення
+shortcut-speed-down = Сповільнити відтворення
 shortcut-fullscreen = Повноекранний режим
 shortcut-exit-fullscreen = Вийти з повноекранного режиму

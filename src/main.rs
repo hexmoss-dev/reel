@@ -17,7 +17,7 @@ use std::{
 };
 
 use meridian_toolkit::{
-    files,
+    TOOLBAR, files,
     prelude::*,
     video::{StreamOptions, StreamSource, VideoEvent, VideoMetadata, VideoPlayer, VideoState},
 };
@@ -31,6 +31,11 @@ use crate::{
 
 const ID: &str = "io.github.meridian_de.reel";
 const PROGRESS_SAVE_INTERVAL: Duration = Duration::from_secs(5);
+const SEEK_TICK_MIN_DELTA_MS: u64 = 250;
+const JUMP_SEEK_STEP: Duration = Duration::from_secs(10);
+const PLAYBACK_RATES: &[f32] = &[0.5, 0.75, 1.0, 1.25, 1.5, 2.0];
+const DEFAULT_WIDTH: f32 = 960.0;
+const DEFAULT_HEIGHT: f32 = 600.0;
 
 fn main() -> ExitCode {
     tracing_subscriber::fmt()
@@ -86,7 +91,8 @@ pub(crate) fn targets_to_messages(targets: &[OpenTarget]) -> Vec<Message> {
 pub enum Message {
     OpenSource(MediaSource),
     HandleDroppedSources(Vec<MediaSource>),
-    DropHover,
+    DropHover(bool),
+    StagePointer(Option<(f32, f32)>),
     ChooseFile,
     FileChosen(Result<Vec<PathBuf>, String>),
     ChooseSubtitleFile,
@@ -117,6 +123,8 @@ pub enum Message {
         result: Result<LoadedSubtitle, String>,
     },
     Video(VideoEvent),
+    SeekRelative(i64),
+    StepRate(isize),
     PlayerState(VideoState),
     ToggleFullscreen,
     ExitFullscreen,
@@ -144,6 +152,7 @@ pub struct ActivePlayback {
     pub player: VideoPlayer,
     pub state: VideoState,
     pub controls_visible: bool,
+    pub last_rendered_pos_ms: u64,
     pub last_saved_at: Instant,
 }
 
@@ -163,13 +172,33 @@ pub enum Session {
     Playing(Box<ActivePlayback>),
 }
 
+pub struct StageChrome {
+    pub fullscreen: bool,
+    pub window_width: f32,
+    pub window_height: f32,
+    pub drop_hover: bool,
+    pub pointer_in_toolbar: bool,
+}
+
+impl Default for StageChrome {
+    fn default() -> Self {
+        Self {
+            fullscreen: false,
+            window_width: DEFAULT_WIDTH,
+            window_height: DEFAULT_HEIGHT,
+            drop_hover: false,
+            pointer_in_toolbar: false,
+        }
+    }
+}
+
 pub struct Reel {
     sender: Sender<Message>,
     state_file: PathBuf,
     mpris_enabled: bool,
     pub(crate) state: ReelState,
     pub(crate) session: Session,
-    pub(crate) fullscreen: bool,
+    pub(crate) chrome: StageChrome,
     pub(crate) url_dialog_open: bool,
     pub(crate) url_input: String,
     generation: u64,
@@ -187,7 +216,7 @@ impl Reel {
             mpris_enabled,
             state,
             session: Session::Start,
-            fullscreen: false,
+            chrome: StageChrome::default(),
             url_dialog_open: false,
             url_input: String::new(),
             generation: 0,
@@ -197,11 +226,31 @@ impl Reel {
         }
     }
 
+    pub(crate) fn layout(&self) -> ui::LayoutClass {
+        ui::LayoutClass::from_size(self.chrome.window_width, self.chrome.window_height)
+    }
+
     fn apply(&mut self, message: Message) -> bool {
         match message {
-            Message::DropHover => return false,
-            Message::OpenSource(source) => self.open_source(source),
-            Message::HandleDroppedSources(sources) => self.handle_sources(sources),
+            Message::DropHover(hover) => {
+                let changed = self.chrome.drop_hover != hover;
+                self.chrome.drop_hover = hover;
+                return changed;
+            }
+            Message::StagePointer(at) => {
+                let in_toolbar = at.is_some_and(|(_, y)| y <= TOOLBAR);
+                let changed = self.chrome.pointer_in_toolbar != in_toolbar;
+                self.chrome.pointer_in_toolbar = in_toolbar;
+                return changed;
+            }
+            Message::OpenSource(source) => {
+                self.chrome.drop_hover = false;
+                self.open_source(source);
+            }
+            Message::HandleDroppedSources(sources) => {
+                self.chrome.drop_hover = false;
+                self.handle_sources(sources);
+            }
             Message::ChooseFile => {
                 self.open_video_chooser();
                 return false;
@@ -251,6 +300,8 @@ impl Reel {
                 self.attach_external_subtitle(generation, result)
             }
             Message::Video(event) => self.apply_video_event(event),
+            Message::SeekRelative(delta_secs) => self.seek_relative(delta_secs),
+            Message::StepRate(delta) => self.step_rate(delta),
             Message::PlayerState(state) => self.on_player_state(state),
             other => self.apply_window(other),
         }
@@ -258,9 +309,9 @@ impl Reel {
 
     fn apply_window(&mut self, message: Message) -> bool {
         match message {
-            Message::ToggleFullscreen => self.set_fullscreen(!self.fullscreen),
+            Message::ToggleFullscreen => self.set_fullscreen(!self.chrome.fullscreen),
             Message::ExitFullscreen => {
-                if !self.fullscreen {
+                if !self.chrome.fullscreen {
                     return false;
                 }
                 self.set_fullscreen(false);
@@ -281,10 +332,16 @@ impl Reel {
                 self.sender.toast(tr!("toast-recents-cleared"));
             }
             Message::WindowChanged(geometry) => {
-                if self.fullscreen == geometry.state.fullscreen {
-                    return false;
+                let prev_layout = self.layout();
+                let prev_fullscreen = self.chrome.fullscreen;
+                self.chrome.fullscreen = geometry.state.fullscreen;
+                if geometry.width.is_finite() && geometry.width > 0.0 {
+                    self.chrome.window_width = geometry.width;
                 }
-                self.fullscreen = geometry.state.fullscreen;
+                if geometry.height.is_finite() && geometry.height > 0.0 {
+                    self.chrome.window_height = geometry.height;
+                }
+                return self.chrome.fullscreen != prev_fullscreen || self.layout() != prev_layout;
             }
             Message::CloseRequested => {
                 self.save_active_progress_sync();
@@ -538,6 +595,8 @@ impl Reel {
 
         let state = player.state();
         let controls_visible = player.controls_visible();
+        let last_rendered_pos_ms = duration_ms(state.position);
+        self.chrome.pointer_in_toolbar = false;
         self.session = Session::Playing(Box::new(ActivePlayback {
             generation: open.generation,
             source: open.source,
@@ -545,6 +604,7 @@ impl Reel {
             player,
             state,
             controls_visible,
+            last_rendered_pos_ms,
             last_saved_at: Instant::now(),
         }));
         true
@@ -648,6 +708,8 @@ impl Reel {
         };
         active.player.apply(event);
         active.state = active.player.state();
+        active.controls_visible = active.player.controls_visible();
+        active.last_rendered_pos_ms = duration_ms(active.state.position);
         match event {
             VideoEvent::SetVolume(vol) => {
                 self.state.volume = vol.clamp(0.0, 1.0);
@@ -665,6 +727,39 @@ impl Reel {
         true
     }
 
+    fn seek_relative(&mut self, delta_secs: i64) -> bool {
+        let Session::Playing(active) = &mut self.session else {
+            return false;
+        };
+        let pos = active.state.position;
+        let target = if delta_secs < 0 {
+            pos.saturating_sub(Duration::from_secs(delta_secs.unsigned_abs()))
+        } else {
+            (pos + Duration::from_secs(delta_secs as u64)).min(active.state.duration)
+        };
+        self.apply_video_event(VideoEvent::Seek(target))
+    }
+
+    fn step_rate(&mut self, delta: isize) -> bool {
+        let Session::Playing(active) = &self.session else {
+            return false;
+        };
+        let current = active.player.rate();
+        let idx = PLAYBACK_RATES
+            .iter()
+            .enumerate()
+            .min_by(|(_, a), (_, b)| (*a - current).abs().total_cmp(&(*b - current).abs()))
+            .map_or(2, |(i, _)| i);
+        let next_idx = idx
+            .saturating_add_signed(delta)
+            .min(PLAYBACK_RATES.len() - 1);
+        let next_rate = PLAYBACK_RATES[next_idx];
+        if (next_rate - current).abs() < 0.01 {
+            return false;
+        }
+        self.apply_video_event(VideoEvent::SetRate(next_rate))
+    }
+
     fn on_player_state(&mut self, next: VideoState) -> bool {
         let Session::Playing(active) = &mut self.session else {
             return false;
@@ -672,9 +767,19 @@ impl Reel {
         let was_playing = active.state.playing;
         let was_ended = active.state.ended;
         let controls_visible = active.player.controls_visible();
-        let changed = next != active.state || controls_visible != active.controls_visible;
+        let discrete_changed = discrete_video_changed(&active.state, &next)
+            || controls_visible != active.controls_visible;
+        let next_ms = duration_ms(next.position);
+        let pos_visible_changed = controls_visible
+            && (next.position.as_secs() != active.last_rendered_pos_ms / 1000
+                || next_ms.abs_diff(active.last_rendered_pos_ms) >= SEEK_TICK_MIN_DELTA_MS);
+        let changed = discrete_changed || pos_visible_changed;
+
         active.state = next;
         active.controls_visible = controls_visible;
+        if changed {
+            active.last_rendered_pos_ms = next_ms;
+        }
         self.state.volume = active.state.volume.clamp(0.0, 1.0);
         self.state.muted = active.state.muted;
 
@@ -734,15 +839,16 @@ impl Reel {
     fn return_to_start(&mut self) {
         self.save_active_progress();
         self.stop_active_player();
+        self.chrome.pointer_in_toolbar = false;
         self.generation = self.generation.wrapping_add(1);
         self.session = Session::Start;
-        if self.fullscreen {
+        if self.chrome.fullscreen {
             self.set_fullscreen(false);
         }
     }
 
     fn set_fullscreen(&mut self, fullscreen: bool) {
-        self.fullscreen = fullscreen;
+        self.chrome.fullscreen = fullscreen;
         self.sender.fullscreen(fullscreen);
     }
 
@@ -893,12 +999,14 @@ impl Reel {
         vec![ShortcutSection {
             title: "Reel".to_owned(),
             shortcuts: vec![
-                pair(tr!("shortcut-play-pause"), &["space"]),
-                pair(tr!("shortcut-seek-forward"), &["Right"]),
-                pair(tr!("shortcut-seek-backward"), &["Left"]),
+                pair(tr!("shortcut-play-pause"), &["space", "k"]),
+                pair(tr!("shortcut-seek-forward"), &["Right", "l"]),
+                pair(tr!("shortcut-seek-backward"), &["Left", "j"]),
                 pair(tr!("shortcut-volume-up"), &["Up"]),
                 pair(tr!("shortcut-volume-down"), &["Down"]),
                 pair(tr!("shortcut-mute"), &["m"]),
+                pair(tr!("shortcut-speed-up"), &["bracketright"]),
+                pair(tr!("shortcut-speed-down"), &["bracketleft"]),
                 pair(tr!("shortcut-fullscreen"), &["f", "F11"]),
                 pair(tr!("shortcut-exit-fullscreen"), &["Escape"]),
                 pair(tr!("action-open-file"), &["<Control>o"]),
@@ -928,7 +1036,7 @@ impl App for Reel {
         }
     }
 
-    fn body(&self, _cx: &Context) -> Body<Message> {
+    fn body(&self, cx: &Context) -> Body<Message> {
         let window_title = match &self.session {
             Session::Start => "Reel".to_owned(),
             Session::Loading { title, .. } | Session::Error { title, .. } => {
@@ -937,7 +1045,7 @@ impl App for Reel {
             Session::Playing(active) => tr!("window-title", title = active.title.clone()),
         };
 
-        let mut body = Body::page(ui::build_page(self))
+        let mut body = Body::page(ui::build_page(self, cx))
             .window_title(window_title)
             .menu(self.menu())
             .shortcuts(Self::shortcuts())
@@ -954,14 +1062,50 @@ impl App for Reel {
                 .shortcut("f", Message::ToggleFullscreen)
                 .shortcut("F11", Message::ToggleFullscreen);
             if matches!(self.session, Session::Playing(_)) {
-                body = body.shortcut("<Control><Shift>s", Message::ChooseSubtitleFile);
+                body = body
+                    .shortcut("<Control><Shift>s", Message::ChooseSubtitleFile)
+                    .shortcut("k", Message::Video(VideoEvent::TogglePlay))
+                    .shortcut(
+                        "j",
+                        Message::SeekRelative(-JUMP_SEEK_STEP.as_secs().cast_signed()),
+                    )
+                    .shortcut(
+                        "l",
+                        Message::SeekRelative(JUMP_SEEK_STEP.as_secs().cast_signed()),
+                    )
+                    .shortcut("bracketleft", Message::StepRate(-1))
+                    .shortcut("bracketright", Message::StepRate(1));
             }
-            if self.fullscreen {
+            if self.chrome.fullscreen {
                 body = body.shortcut("Escape", Message::ExitFullscreen);
             }
         }
         body
     }
+}
+
+fn duration_ms(duration: Duration) -> u64 {
+    u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
+}
+
+fn discrete_video_changed(prev: &VideoState, next: &VideoState) -> bool {
+    prev.playing != next.playing
+        || prev.ended != next.ended
+        || prev.buffering != next.buffering
+        || prev.error != next.error
+        || prev.muted != next.muted
+        || (prev.rate - next.rate).abs() > f32::EPSILON
+        || (prev.volume - next.volume).abs() > f32::EPSILON
+        || prev.duration != next.duration
+        || prev.coded_size != next.coded_size
+        || prev.has_audio != next.has_audio
+        || prev.audio_tracks != next.audio_tracks
+        || prev.active_audio_track != next.active_audio_track
+        || prev.subtitle_tracks != next.subtitle_tracks
+        || prev.active_subtitle_track != next.active_subtitle_track
+        || prev.subtitle_lines != next.subtitle_lines
+        || prev.qualities != next.qualities
+        || prev.active_quality != next.active_quality
 }
 
 fn default_state_file() -> PathBuf {

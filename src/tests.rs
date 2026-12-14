@@ -467,11 +467,11 @@ fn playback_loads_tracks_speed_and_fullscreen_toggles() {
     // Fullscreen toggle via shortcut, F11, and Escape exit.
     driver.shortcut("f");
     assert_eq!(driver.fullscreen_asked(), Some(true));
-    assert!(driver.with(|reel| reel.fullscreen));
+    assert!(driver.with(|reel| reel.chrome.fullscreen));
 
     driver.shortcut("Escape");
     assert_eq!(driver.fullscreen_asked(), Some(false));
-    assert!(!driver.with(|reel| reel.fullscreen));
+    assert!(!driver.with(|reel| reel.chrome.fullscreen));
 
     driver.shortcut("F11");
     assert_eq!(driver.fullscreen_asked(), Some(true));
@@ -480,7 +480,7 @@ fn playback_loads_tracks_speed_and_fullscreen_toggles() {
     driver.send(Message::WindowChanged(
         WindowGeometry::new(960.0, 600.0).state(state),
     ));
-    assert!(!driver.with(|reel| reel.fullscreen));
+    assert!(!driver.with(|reel| reel.chrome.fullscreen));
 
     driver.send(Message::BackToStart);
     assert!(driver.with(|reel| matches!(reel.session, Session::Start)));
@@ -588,6 +588,7 @@ fn failed_open_does_not_record_recent_and_player_state_triggers_redraw() {
 
     let mut app = Reel::new(driver.sender(), dir.path().join("state2.json"), false);
     let controls_visible = player.controls_visible();
+    let last_rendered_pos_ms = crate::duration_ms(current_state.position);
     app.session = Session::Playing(Box::new(ActivePlayback {
         generation,
         source,
@@ -595,6 +596,7 @@ fn failed_open_does_not_record_recent_and_player_state_triggers_redraw() {
         player,
         state: current_state.clone(),
         controls_visible,
+        last_rendered_pos_ms,
         last_saved_at: std::time::Instant::now(),
     }));
 
@@ -610,7 +612,14 @@ fn failed_open_does_not_record_recent_and_player_state_triggers_redraw() {
     pos_next.position = current_state.position + Duration::from_millis(500);
     assert!(
         meridian_toolkit::App::update_changed(&mut app, Message::PlayerState(pos_next.clone())),
-        "position updates must trigger a redraw for elapsed time, seek bar, and auto-hide"
+        "position updates while controls are visible must trigger a redraw"
+    );
+
+    let mut small_tick = pos_next.clone();
+    small_tick.position = pos_next.position + Duration::from_millis(30);
+    assert!(
+        !meridian_toolkit::App::update_changed(&mut app, Message::PlayerState(small_tick)),
+        "sub-250ms position ticks within the same second should skip redraws"
     );
 
     let mut sub_next = pos_next.clone();
@@ -624,4 +633,104 @@ fn failed_open_does_not_record_recent_and_player_state_triggers_redraw() {
         !meridian_toolkit::App::update_changed(&mut app, Message::PlayerState(sub_next)),
         "repeating the same PlayerState must not trigger a redraw"
     );
+}
+
+#[test]
+fn responsive_layout_and_toolbar_sync_follow_window_size_and_controls() {
+    use crate::ui::{LayoutClass, LayoutTier};
+
+    let dir = tempfile::tempdir().unwrap();
+    let state_file = dir.path().join("state.json");
+    let mut persisted = ReelState::default();
+    let file_src = MediaSource::File {
+        path: PathBuf::from("/videos/movie.mkv"),
+    };
+    persisted.record_open(&file_src, "Movie Night");
+    persisted.record_progress(
+        &file_src,
+        "Movie Night",
+        Duration::from_secs(90),
+        Duration::from_mins(10),
+        false,
+    );
+    persisted.save(&state_file);
+
+    let mut driver = new_driver(dir.path());
+    assert_eq!(
+        driver.with(Reel::layout),
+        LayoutClass {
+            tier: LayoutTier::Medium,
+            short: false,
+        }
+    );
+    assert!(driver.shows("Continue Watching"), "{:?}", driver.texts());
+    assert!(driver.shows("Resume"), "{:?}", driver.texts());
+
+    // Resize to wide window: layout tier changes to Wide.
+    driver.send(Message::WindowChanged(WindowGeometry::new(1100.0, 680.0)));
+    assert_eq!(
+        driver.with(Reel::layout),
+        LayoutClass {
+            tier: LayoutTier::Wide,
+            short: false,
+        }
+    );
+    assert!(driver.shows("Continue Watching"), "{:?}", driver.texts());
+
+    // Resize to compact narrow window: layout tier changes to Compact.
+    driver.send(Message::WindowChanged(WindowGeometry::new(420.0, 360.0)));
+    assert_eq!(
+        driver.with(Reel::layout),
+        LayoutClass {
+            tier: LayoutTier::Compact,
+            short: true,
+        }
+    );
+    assert!(driver.shows("Continue Watching"), "{:?}", driver.texts());
+
+    // Resizing within the same tier must not trigger redundant rebuilds.
+    let mut unit = Reel::new(driver.sender(), dir.path().join("unit.json"), false);
+    assert!(!meridian_toolkit::App::update_changed(
+        &mut unit,
+        Message::WindowChanged(WindowGeometry::new(980.0, 620.0)),
+    ));
+    assert!(meridian_toolkit::App::update_changed(
+        &mut unit,
+        Message::WindowChanged(WindowGeometry::new(480.0, 620.0)),
+    ));
+
+    // Toolbar hides alongside controls in windowed playback and stays visible when pointer hovers toolbar.
+    let video = write_test_mp4(dir.path(), "hide.mp4");
+    driver.send(Message::WindowChanged(WindowGeometry::new(960.0, 600.0)));
+    driver.send(Message::OpenSource(MediaSource::File { path: video }));
+    driver.run_until("playing", |d| {
+        d.with(|reel| matches!(reel.session, Session::Playing(_)))
+    });
+    assert!(driver.shows("hide"), "toolbar visible initially");
+    assert!(
+        driver.shows("64 × 64"),
+        "wide stage toolbar shows video resolution subtitle"
+    );
+    driver.send(Message::WindowChanged(WindowGeometry::new(440.0, 400.0)));
+    assert!(
+        !driver.shows("64 × 64"),
+        "compact stage hides resolution subtitle to keep title roomy"
+    );
+
+    // Pointer in toolbar toggles pointer_in_toolbar without rebuilding on moves inside the same zone.
+    driver.send(Message::StagePointer(Some((120.0, 20.0))));
+    assert!(driver.with(|reel| reel.chrome.pointer_in_toolbar));
+    driver.send(Message::StagePointer(Some((120.0, 240.0))));
+    assert!(!driver.with(|reel| reel.chrome.pointer_in_toolbar));
+
+    // Playback error state shows inline retry overlay.
+    let mut err_state = driver.with(|reel| match &reel.session {
+        Session::Playing(active) => active.state.clone(),
+        _ => panic!("expected playing"),
+    });
+    err_state.error = Some("Stream interrupted".to_owned());
+    driver.send(Message::PlayerState(err_state));
+    assert!(driver.shows("Playback Error"), "{:?}", driver.texts());
+    assert!(driver.shows("Stream interrupted"));
+    assert!(driver.shows("Try Again"));
 }

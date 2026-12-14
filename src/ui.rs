@@ -1,5 +1,8 @@
-//! View builders for Reel: start page with recent files and URLs, active video
-//! stage, track popovers, and the Open URL form dialog.
+//! Adaptive view builders for Reel: responsive start page with Continue
+//! Watching spotlight and recents layout, playing video stage with synchronized
+//! toolbar/controls auto-hide, concentric HIG drop halo, and Open URL dialog.
+
+use std::time::Duration;
 
 use meridian_toolkit::{paint, prelude::*, style, video::video_player};
 
@@ -10,24 +13,63 @@ use crate::{
     tr,
 };
 
-const START_MAX_WIDTH: f32 = 640.0;
+const COMPACT_MAX_WIDTH: f32 = 540.0;
+const WIDE_MIN_WIDTH: f32 = 900.0;
+const SHORT_MAX_HEIGHT: f32 = 420.0;
+const MEDIUM_MAX_WIDTH: f32 = 680.0;
+const WIDE_MAX_WIDTH: f32 = 980.0;
+const QUICK_CARD_WIDTH: f32 = 250.0;
+const DROP_HALO_INSET: f32 = 8.0;
+const DROP_HALO_SQUARE_RADIUS: f32 = 10.0;
 const STAGE_BACKGROUND: [f32; 4] = [0.0, 0.0, 0.0, 1.0];
 
-/// Builds the active page for Reel's current session state.
-pub fn build_page(reel: &Reel) -> Page<Message> {
+/// Responsive layout tier derived from the window's logical dimensions.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LayoutTier {
+    Compact,
+    Medium,
+    Wide,
+}
+
+/// Complete layout classification used to rebuild only across real breakpoints.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LayoutClass {
+    pub tier: LayoutTier,
+    pub short: bool,
+}
+
+impl LayoutClass {
+    pub fn from_size(width: f32, height: f32) -> Self {
+        let tier = if width < COMPACT_MAX_WIDTH {
+            LayoutTier::Compact
+        } else if width >= WIDE_MIN_WIDTH {
+            LayoutTier::Wide
+        } else {
+            LayoutTier::Medium
+        };
+        Self {
+            tier,
+            short: height < SHORT_MAX_HEIGHT,
+        }
+    }
+}
+
+/// Builds the active page for Reel's current session state and window size.
+pub fn build_page(reel: &Reel, cx: &Context) -> Page<Message> {
+    let layout = reel.layout();
     match &reel.session {
-        Session::Start => start_page(reel),
+        Session::Start => start_page(reel, cx, layout),
         Session::Loading {
             title,
             resolving_url,
             ..
-        } => loading_page(title, *resolving_url),
+        } => loading_page(reel, cx, title, *resolving_url),
         Session::Error {
             source,
             title,
             message,
-        } => error_page(source, title, message),
-        Session::Playing(active) => playing_page(reel, active),
+        } => error_page(reel, cx, source, title, message),
+        Session::Playing(active) => playing_page(reel, cx, active, layout),
     }
 }
 
@@ -46,7 +88,7 @@ pub fn open_url_dialog(url_input: &str) -> View<Message> {
         .key("url-entry");
     let field_pill = overlay![url_field]
         .min_size(0.0, 36.0)
-        .radius(10.0)
+        .radius(style::control_radius(36.0))
         .clip()
         .background(Paint::Foreground(0.1))
         .focus_within()
@@ -68,13 +110,13 @@ pub fn open_url_dialog(url_input: &str) -> View<Message> {
         .into()
 }
 
-fn start_page(reel: &Reel) -> Page<Message> {
+fn start_page(reel: &Reel, cx: &Context, layout: LayoutClass) -> Page<Message> {
     let inner = if reel.state.recents.is_empty() {
-        empty_start_view()
+        empty_start_view(layout)
     } else {
-        recents_start_view(&reel.state.recents)
+        recents_start_view(&reel.state.recents, layout)
     };
-    let wrapped = wrap_drop_target(inner);
+    let wrapped = wrap_drop_target(inner, reel.chrome.drop_hover, cx);
     Page::new(wrapped)
         .action(
             icon_button("document-open-symbolic", tr!("action-open-file"))
@@ -86,83 +128,189 @@ fn start_page(reel: &Reel) -> Page<Message> {
         )
 }
 
-fn empty_start_view() -> View<Message> {
-    col![
-        empty_state("video-x-generic-symbolic", tr!("start-empty-title"))
-            .description(tr!("start-empty-description"))
-            .action(tr!("action-open-file"), Message::ChooseFile),
-        button(tr!("action-open-url"))
-            .icon("insert-link-symbolic")
+fn empty_start_view(layout: LayoutClass) -> View<Message> {
+    let open_file = button(tr!("action-open-file"))
+        .icon("document-open-symbolic")
+        .suggested()
+        .on_press(Message::ChooseFile);
+    let open_url = button(tr!("action-open-url"))
+        .icon("insert-link-symbolic")
+        .on_press(Message::ShowUrlDialog);
+    let actions: View<Message> = if layout.tier == LayoutTier::Compact {
+        col![open_file.expand_width(), open_url.expand_width()]
+            .spacing(8.0)
+            .align(Align::Fill, Align::Center)
+            .max_width(260.0)
+            .into()
+    } else {
+        row![open_file, open_url]
+            .spacing(10.0)
             .align(Align::Center, Align::Center)
-            .on_press(Message::ShowUrlDialog),
+            .into()
+    };
+
+    let desc = (!layout.short).then(|| {
+        label(tr!("start-empty-description"))
+            .wrap()
+            .centered()
+            .opacity(style::DIM)
+            .max_text_width(400.0)
+            .align(Align::Center, Align::Center)
+    });
+    let icon_size = if layout.short { 44.0 } else { 56.0 };
+    let body = col![
+        icon("video-x-generic-symbolic", icon_size)
+            .opacity(0.45)
+            .align(Align::Center, Align::Center),
+        label(tr!("start-empty-title"))
+            .font(Font::TITLE)
+            .centered()
+            .align(Align::Center, Align::Center),
+        ..desc,
+        actions,
     ]
-    .spacing(12.0)
+    .spacing(if layout.short { 10.0 } else { 14.0 })
     .align(Align::Center, Align::Center)
-    .center()
-    .into()
-}
-
-fn recents_start_view(recents: &[RecentItem]) -> View<Message> {
-    let actions = row![
-        button(tr!("action-open-file"))
-            .icon("document-open-symbolic")
-            .suggested()
-            .on_press(Message::ChooseFile),
-        button(tr!("action-open-url"))
-            .icon("insert-link-symbolic")
-            .align(Align::Center, Align::Center)
-            .on_press(Message::ShowUrlDialog),
-    ]
-    .spacing(10.0)
-    .align(Align::Start, Align::Center);
-
-    let header = row![
-        col![
-            label(tr!("recent-heading"))
-                .font(Font::HEADING)
-                .align(Align::Start, Align::Center),
-            label(tr!("recent-count", count = recents.len()))
-                .font(Font::SMALL)
-                .opacity(style::DIM)
-                .align(Align::Start, Align::Center),
-        ]
-        .spacing(2.0)
-        .expand_width(),
-        button(tr!("action-clear-recents"))
-            .flat()
-            .on_press(Message::ClearRecents),
-    ]
-    .spacing(8.0)
-    .align(Align::Fill, Align::Center);
-
-    let rows: Vec<View<Message>> = recents.iter().map(recent_row).collect();
-    let list = card_list(rows);
-
-    let body = col![actions, header, list]
-        .spacing(16.0)
-        .clamp(START_MAX_WIDTH, 400.0)
-        .margin(Insets::xy(24.0, 20.0));
+    .margin(Insets::xy(20.0, if layout.short { 16.0 } else { 28.0 }))
+    .center();
 
     scroll(Axis::Down, body).expand().into()
 }
 
-fn recent_row(item: &RecentItem) -> View<Message> {
-    let kind_icon = if item.source.is_url() {
-        "insert-link-symbolic"
+fn recents_start_view(recents: &[RecentItem], layout: LayoutClass) -> View<Message> {
+    let spotlight = recents
+        .first()
+        .filter(|item| item.resume_position().is_some());
+    let rest = if spotlight.is_some() {
+        &recents[1..]
     } else {
-        "video-x-generic-symbolic"
-    };
-    let location = item.source.location_label();
-    let subtitle = match item.resume_position() {
-        Some(pos) if !location.is_empty() => format!(
-            "{} · {location}",
-            tr!("recent-resume-at", time = format_duration(pos))
-        ),
-        Some(pos) => tr!("recent-resume-at", time = format_duration(pos)),
-        None => location,
+        recents
     };
 
-    let info_col = col![
+    let mut sections: Vec<View<Message>> = Vec::new();
+    match (layout.tier, spotlight) {
+        (LayoutTier::Wide, Some(hero)) => {
+            sections.push(
+                row![
+                    spotlight_card(hero, layout).expand_width(),
+                    quick_open_card(layout),
+                ]
+                .spacing(16.0)
+                .align(Align::Fill, Align::Fill)
+                .into(),
+            );
+        }
+        (_, Some(hero)) => {
+            sections.push(spotlight_card(hero, layout));
+            sections.push(quick_actions_row(layout));
+        }
+        (_, None) => {
+            sections.push(quick_actions_row(layout));
+        }
+    }
+
+    sections.push(recents_header(recents.len()));
+    if !rest.is_empty() {
+        sections.push(recents_collection(rest, layout));
+    }
+
+    let (max_w, margin) = match layout.tier {
+        LayoutTier::Compact => (COMPACT_MAX_WIDTH, Insets::xy(14.0, 12.0)),
+        LayoutTier::Medium => (MEDIUM_MAX_WIDTH, Insets::xy(22.0, 16.0)),
+        LayoutTier::Wide => (WIDE_MAX_WIDTH, Insets::xy(28.0, 20.0)),
+    };
+    let body = column(sections)
+        .spacing(if layout.short { 12.0 } else { 16.0 })
+        .clamp(max_w, 340.0)
+        .margin(margin);
+
+    scroll(Axis::Down, body).expand().into()
+}
+
+fn quick_actions_row(layout: LayoutClass) -> View<Message> {
+    let open_file = button(tr!("action-open-file"))
+        .icon("document-open-symbolic")
+        .suggested()
+        .on_press(Message::ChooseFile);
+    let open_url = button(tr!("action-open-url"))
+        .icon("insert-link-symbolic")
+        .on_press(Message::ShowUrlDialog);
+    if layout.tier == LayoutTier::Compact {
+        row![open_file.expand_width(), open_url.expand_width()]
+            .spacing(8.0)
+            .align(Align::Fill, Align::Center)
+            .into()
+    } else {
+        let paste_btn = (layout.tier == LayoutTier::Wide).then(|| {
+            button(tr!("action-paste"))
+                .icon("edit-paste-symbolic")
+                .flat()
+                .on_press(Message::Paste)
+        });
+        row![open_file, open_url, ..paste_btn]
+            .spacing(10.0)
+            .align(Align::Start, Align::Center)
+            .into()
+    }
+}
+
+fn quick_open_card(layout: LayoutClass) -> View<Message> {
+    let hint = (!layout.short).then(|| {
+        label(tr!("quick-open-hint"))
+            .font(Font::SMALL)
+            .opacity(style::DIM)
+            .wrap()
+    });
+    let inner = col![
+        label(tr!("quick-open-heading"))
+            .font(Font::HEADING)
+            .align(Align::Start, Align::Center),
+        ..hint,
+        button(tr!("action-open-file"))
+            .icon("document-open-symbolic")
+            .suggested()
+            .expand_width()
+            .on_press(Message::ChooseFile),
+        button(tr!("action-open-url"))
+            .icon("insert-link-symbolic")
+            .expand_width()
+            .on_press(Message::ShowUrlDialog),
+    ]
+    .spacing(10.0)
+    .align(Align::Fill, Align::Start)
+    .margin(Insets::all(16.0));
+
+    overlay![inner]
+        .min_size(QUICK_CARD_WIDTH, 0.0)
+        .max_width(QUICK_CARD_WIDTH)
+        .radius(12.0)
+        .background(Paint::Foreground(0.05))
+        .border(1.0, Paint::Foreground(style::LINE))
+        .into()
+}
+
+fn spotlight_card(item: &RecentItem, layout: LayoutClass) -> View<Message> {
+    let subtitle = recent_subtitle(item, layout.tier == LayoutTier::Compact);
+    let progress = progress_bar(item);
+    let play_label = if item.resume_position().is_some() {
+        tr!("action-resume")
+    } else {
+        tr!("action-play")
+    };
+    let badge = overlay![
+        icon(source_icon(&item.source), 22.0)
+            .color(paint::ACCENT_TEXT)
+            .align(Align::Center, Align::Center)
+    ]
+    .min_size(44.0, 44.0)
+    .radius(10.0)
+    .background(paint::ACCENT_SOFT);
+
+    let title_block = col![
+        label(tr!("continue-watching"))
+            .font(Font::SMALL)
+            .color(paint::ACCENT_TEXT)
+            .align(Align::Start, Align::Center),
         label(item.title.clone())
             .font(Font::HEADING)
             .ellipsize()
@@ -174,12 +322,124 @@ fn recent_row(item: &RecentItem) -> View<Message> {
             .align(Align::Start, Align::Center),
     ]
     .spacing(2.0)
+    .expand_width();
+
+    let action_row = row![
+        button(play_label)
+            .icon("media-playback-start-symbolic")
+            .suggested()
+            .on_press(Message::OpenSource(item.source.clone())),
+        empty().expand_width(),
+        icon_button("list-remove-symbolic", tr!("action-remove-recent"))
+            .flat()
+            .on_press(Message::RemoveRecent(item.source.clone())),
+    ]
+    .spacing(8.0)
+    .align(Align::Fill, Align::Center);
+
+    let top = row![badge, title_block]
+        .spacing(14.0)
+        .align(Align::Fill, Align::Center)
+        .on_press(Message::OpenSource(item.source.clone()))
+        .cursor(Cursor::Pointer);
+
+    let inner = col![top, ..progress, action_row]
+        .spacing(if layout.short { 8.0 } else { 12.0 })
+        .align(Align::Fill, Align::Start)
+        .margin(Insets::all(16.0));
+
+    overlay![inner]
+        .radius(12.0)
+        .background(Paint::Foreground(0.05))
+        .border(1.0, Paint::Foreground(style::LINE))
+        .into()
+}
+
+fn recents_header(total_count: usize) -> View<Message> {
+    row![
+        col![
+            label(tr!("recent-heading"))
+                .font(Font::HEADING)
+                .align(Align::Start, Align::Center),
+            label(tr!("recent-count", count = total_count))
+                .font(Font::SMALL)
+                .opacity(style::DIM)
+                .align(Align::Start, Align::Center),
+        ]
+        .spacing(2.0)
+        .expand_width(),
+        button(tr!("action-clear-recents"))
+            .flat()
+            .on_press(Message::ClearRecents),
+    ]
+    .spacing(8.0)
+    .align(Align::Fill, Align::Center)
+    .into()
+}
+
+fn recents_collection(items: &[RecentItem], layout: LayoutClass) -> View<Message> {
+    if layout.tier == LayoutTier::Wide && items.len() >= 2 {
+        let mut grid_rows: Vec<View<Message>> = Vec::with_capacity(items.len().div_ceil(2));
+        for pair in items.chunks(2) {
+            let left = recent_card(&pair[0]);
+            let right = pair
+                .get(1)
+                .map_or_else(|| empty().expand_width(), recent_card);
+            grid_rows.push(
+                row![left, right]
+                    .spacing(12.0)
+                    .homogeneous()
+                    .align(Align::Fill, Align::Fill)
+                    .into(),
+            );
+        }
+        return column(grid_rows)
+            .spacing(12.0)
+            .align(Align::Fill, Align::Start)
+            .into();
+    }
+    let compact = layout.tier == LayoutTier::Compact;
+    let rows: Vec<View<Message>> = items.iter().map(|item| recent_row(item, compact)).collect();
+    card_list(rows).into()
+}
+
+fn recent_card(item: &RecentItem) -> View<Message> {
+    let body = recent_row_inner(item, false);
+    overlay![body]
+        .radius(12.0)
+        .background(Paint::Foreground(0.05))
+        .border(1.0, Paint::Foreground(style::LINE))
+        .expand_width()
+        .into()
+}
+
+fn recent_row(item: &RecentItem, compact: bool) -> View<Message> {
+    recent_row_inner(item, compact)
+}
+
+fn recent_row_inner(item: &RecentItem, compact: bool) -> View<Message> {
+    let subtitle = recent_subtitle(item, compact);
+    let progress = progress_bar(item);
+
+    let info_col = col![
+        label(item.title.clone())
+            .font(Font::HEADING)
+            .ellipsize()
+            .align(Align::Start, Align::Center),
+        label(subtitle)
+            .font(Font::SMALL)
+            .opacity(style::DIM)
+            .ellipsize()
+            .align(Align::Start, Align::Center),
+        ..progress,
+    ]
+    .spacing(3.0)
     .expand_width()
     .on_press(Message::OpenSource(item.source.clone()))
     .cursor(Cursor::Pointer);
 
     row![
-        icon(kind_icon, 20.0).opacity(style::DIM),
+        icon(source_icon(&item.source), 20.0).opacity(style::DIM),
         info_col,
         icon_button("list-remove-symbolic", tr!("action-remove-recent"))
             .flat()
@@ -191,7 +451,76 @@ fn recent_row(item: &RecentItem) -> View<Message> {
     .into()
 }
 
-fn loading_page(title: &str, resolving_url: bool) -> Page<Message> {
+fn progress_bar(item: &RecentItem) -> Option<View<Message>> {
+    if item.position_ms == 0 || item.duration_ms == 0 {
+        return None;
+    }
+    let frac = (item.position_ms as f32 / item.duration_ms as f32).clamp(0.02, 1.0);
+    let track = vec![Segment::Move(0.0, 0.5), Segment::Line(1.0, 0.5)];
+    let fill = vec![Segment::Move(0.0, 0.5), Segment::Line(frac, 0.5)];
+    Some(
+        overlay![
+            path(track, Trace::Line(3.0, Paint::Foreground(0.14))).expand(),
+            path(fill, Trace::Line(3.0, paint::ACCENT)).expand(),
+        ]
+        .min_size(0.0, 4.0)
+        .max_height(4.0)
+        .radius(2.0)
+        .clip()
+        .expand_width()
+        .hidden_from_access()
+        .into(),
+    )
+}
+
+fn recent_subtitle(item: &RecentItem, compact: bool) -> String {
+    let location = if compact {
+        compact_location(&item.source)
+    } else {
+        item.source.location_label()
+    };
+    let resume = item.resume_position().map(|pos| {
+        let base = tr!("recent-resume-at", time = format_duration(pos));
+        if item.duration_ms > 0 {
+            format!(
+                "{base} / {}",
+                format_duration(Duration::from_millis(item.duration_ms))
+            )
+        } else {
+            base
+        }
+    });
+    match (resume, location.is_empty()) {
+        (Some(res), false) => format!("{res} · {location}"),
+        (Some(res), true) => res,
+        (None, false) => location,
+        (None, true) if item.duration_ms > 0 => {
+            format_duration(Duration::from_millis(item.duration_ms))
+        }
+        (None, true) => String::new(),
+    }
+}
+
+fn compact_location(source: &MediaSource) -> String {
+    match source {
+        MediaSource::File { path } => path
+            .parent()
+            .and_then(|dir| dir.file_name())
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_default(),
+        MediaSource::Url { .. } => source.location_label(),
+    }
+}
+
+fn source_icon(source: &MediaSource) -> &'static str {
+    if source.is_url() {
+        "insert-link-symbolic"
+    } else {
+        "video-x-generic-symbolic"
+    }
+}
+
+fn loading_page(reel: &Reel, cx: &Context, title: &str, resolving_url: bool) -> Page<Message> {
     let status = if resolving_url {
         tr!("status-resolving-url")
     } else {
@@ -215,12 +544,18 @@ fn loading_page(title: &str, resolving_url: bool) -> Page<Message> {
     .align(Align::Center, Align::Center)
     .center();
 
-    Page::new(wrap_drop_target(content))
+    Page::new(wrap_drop_target(content, reel.chrome.drop_hover, cx))
         .title(title.to_owned())
         .back(Message::BackToStart)
 }
 
-fn error_page(source: &MediaSource, title: &str, message: &str) -> Page<Message> {
+fn error_page(
+    reel: &Reel,
+    cx: &Context,
+    source: &MediaSource,
+    title: &str,
+    message: &str,
+) -> Page<Message> {
     let content = col![
         empty_state("dialog-error-symbolic", tr!("error-open-title"))
             .description(message.to_owned())
@@ -233,49 +568,152 @@ fn error_page(source: &MediaSource, title: &str, message: &str) -> Page<Message>
     .align(Align::Center, Align::Center)
     .center();
 
-    Page::new(wrap_drop_target(content))
-        .title(title.to_owned())
-        .back(Message::BackToStart)
+    Page::new(wrap_drop_target(
+        scroll(Axis::Down, content).expand(),
+        reel.chrome.drop_hover,
+        cx,
+    ))
+    .title(title.to_owned())
+    .back(Message::BackToStart)
 }
 
-fn playing_page(reel: &Reel, active: &ActivePlayback) -> Page<Message> {
-    let state = &active.state;
-    let player_view: View<Message> =
-        overlay![video_player(&active.player, Message::Video).expand()]
-            .expand()
-            .on_double_click(Message::ToggleFullscreen)
-            .on_double_tap(Message::ToggleFullscreen)
-            .into();
-    let wrapped = wrap_drop_target(player_view);
+fn playing_page(
+    reel: &Reel,
+    cx: &Context,
+    active: &ActivePlayback,
+    layout: LayoutClass,
+) -> Page<Message> {
+    let chrome_hidden = !active.controls_visible && !reel.chrome.pointer_in_toolbar;
+    let error_card = active
+        .state
+        .error
+        .as_deref()
+        .map(|err| playback_error_overlay(&active.source, err));
+    let stage: View<Message> = overlay![
+        video_player(&active.player, Message::Video).expand(),
+        ..error_card,
+    ]
+    .expand()
+    .on_pointer(Message::StagePointer)
+    .on_double_click(Message::ToggleFullscreen)
+    .on_double_tap(Message::ToggleFullscreen)
+    .cursor(if chrome_hidden {
+        Cursor::Hidden
+    } else {
+        Cursor::Default
+    })
+    .into();
+    let wrapped = wrap_drop_target(stage, reel.chrome.drop_hover, cx);
 
-    let (fs_icon, fs_label) = if reel.fullscreen {
+    let (fs_icon, fs_label) = if reel.chrome.fullscreen {
         ("view-restore-symbolic", tr!("action-exit-fullscreen"))
     } else {
         ("view-fullscreen-symbolic", tr!("action-enter-fullscreen"))
     };
 
-    Page::new(wrapped)
+    let mut page = Page::new(wrapped)
         .under_toolbar()
         .background(STAGE_BACKGROUND)
-        .toolbar_hidden(reel.fullscreen && state.playing)
+        .toolbar_hidden(chrome_hidden)
         .title(active.title.clone())
-        .back(Message::BackToStart)
-        .action(icon_button(fs_icon, fs_label).on_press(Message::ToggleFullscreen))
+        .back(Message::BackToStart);
+    if layout.tier != LayoutTier::Compact
+        && let Some(sub) = stage_subtitle(active)
+    {
+        page = page.subtitle(sub);
+    }
+    if layout.tier == LayoutTier::Wide {
+        page = page.action(
+            icon_button(
+                "media-view-subtitles-symbolic",
+                tr!("action-load-subtitles"),
+            )
+            .on_press(Message::ChooseSubtitleFile),
+        );
+    }
+    page.action(icon_button(fs_icon, fs_label).on_press(Message::ToggleFullscreen))
 }
 
-fn wrap_drop_target(content: impl IntoView<Message>) -> View<Message> {
-    overlay([content.into()])
+fn stage_subtitle(active: &ActivePlayback) -> Option<String> {
+    let (w, h) = active.state.coded_size;
+    if w > 0 && h > 0 {
+        return Some(format!("{w} × {h}"));
+    }
+    let loc = active.source.location_label();
+    (!loc.is_empty()).then_some(loc)
+}
+
+fn playback_error_overlay(source: &MediaSource, error: &str) -> View<Message> {
+    let inner = col![
+        icon("dialog-error-symbolic", 32.0)
+            .color(paint::ERROR)
+            .align(Align::Center, Align::Center),
+        label(tr!("error-playback-title"))
+            .font(Font::HEADING)
+            .centered()
+            .align(Align::Center, Align::Center),
+        label(error.to_owned())
+            .font(Font::SMALL)
+            .opacity(style::DIM)
+            .wrap()
+            .centered()
+            .max_text_width(340.0)
+            .align(Align::Center, Align::Center),
+        row![
+            button(tr!("action-retry"))
+                .suggested()
+                .on_press(Message::OpenSource(source.clone())),
+            button(tr!("action-back-to-start")).on_press(Message::BackToStart),
+        ]
+        .spacing(10.0)
+        .align(Align::Center, Align::Center),
+    ]
+    .spacing(10.0)
+    .align(Align::Center, Align::Center)
+    .margin(Insets::all(20.0));
+
+    overlay![inner]
+        .radius(14.0)
+        .background(paint::WINDOW)
+        .border(1.0, Paint::Foreground(style::LINE))
+        .center()
+        .key("playback-error")
+        .into()
+}
+
+fn wrap_drop_target(
+    content: impl IntoView<Message>,
+    drop_hover: bool,
+    cx: &Context,
+) -> View<Message> {
+    let halo = drop_hover.then(|| drop_halo(cx));
+    overlay![content.into(), ..halo]
         .expand()
-        .drop_background(paint::ACCENT_SOFT)
-        .drop_border(2.0, paint::ACCENT)
         .on_drop(handle_drop)
         .into()
+}
+
+fn drop_halo(cx: &Context) -> View<Message> {
+    let ws = cx.window_state();
+    let halo = empty()
+        .expand()
+        .background(paint::ACCENT_SOFT)
+        .border(2.0, paint::ACCENT)
+        .margin(Insets::all(DROP_HALO_INSET))
+        .fade_transition(Spring::QUICK)
+        .hidden_from_access()
+        .key("drop-halo");
+    if ws.fullscreen || ws.maximized {
+        halo.radius(DROP_HALO_SQUARE_RADIUS)
+    } else {
+        halo.radius_within(style::WINDOW_RADIUS, DROP_HALO_INSET)
+    }
 }
 
 fn handle_drop(event: DropEvent) -> Option<Message> {
     match event.phase {
         DropPhase::Over => match event.carried {
-            DragData::Files | DragData::Text(_) => Some(Message::DropHover),
+            DragData::Files | DragData::Text(_) => Some(Message::DropHover(true)),
             _ => None,
         },
         DropPhase::Dropped(DropData::Files(uris)) => {
@@ -283,12 +721,15 @@ fn handle_drop(event: DropEvent) -> Option<Message> {
                 .iter()
                 .filter_map(|uri| MediaSource::parse_text(uri))
                 .collect();
-            (!sources.is_empty()).then_some(Message::HandleDroppedSources(sources))
+            if sources.is_empty() {
+                Some(Message::DropHover(false))
+            } else {
+                Some(Message::HandleDroppedSources(sources))
+            }
         }
-        DropPhase::Dropped(DropData::Text(text)) => {
-            let source = MediaSource::parse_text(&text)?;
-            Some(Message::HandleDroppedSources(vec![source]))
-        }
-        _ => None,
+        DropPhase::Dropped(DropData::Text(text)) => MediaSource::parse_text(&text)
+            .map(|source| Message::HandleDroppedSources(vec![source]))
+            .or(Some(Message::DropHover(false))),
+        DropPhase::Left | DropPhase::Dropped(_) => Some(Message::DropHover(false)),
     }
 }
