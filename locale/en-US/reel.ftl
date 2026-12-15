@@ -51,6 +51,7 @@ toast-invalid-url = Enter a valid http:// or https:// URL
 toast-clipboard-empty = Clipboard does not contain a video file or URL
 toast-subtitle-loaded = Loaded subtitles: { $label }
 toast-subtitle-failed = Could not load subtitles: { $error }
+toast-drop-subtitle-no-video = Open a video before loading subtitles
 toast-recents-cleared = Recent history cleared
 
 shortcut-play-pause = Play or pause

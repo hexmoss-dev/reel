@@ -596,6 +596,7 @@ fn failed_open_does_not_record_recent_and_player_state_triggers_redraw() {
         player,
         state: current_state.clone(),
         controls_visible,
+        pending_resume: None,
         last_rendered_pos_ms,
         last_saved_at: std::time::Instant::now(),
     }));
@@ -733,4 +734,214 @@ fn responsive_layout_and_toolbar_sync_follow_window_size_and_controls() {
     assert!(driver.shows("Playback Error"), "{:?}", driver.texts());
     assert!(driver.shows("Stream interrupted"));
     assert!(driver.shows("Try Again"));
+}
+
+#[test]
+fn dropping_video_with_multiple_subtitles_attaches_all_and_pasting_subtitle_loads_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let video = write_test_mp4(dir.path(), "bundle.mp4");
+    let sub1 = dir.path().join("first.srt");
+    let sub2 = dir.path().join("second.vtt");
+    let sub3 = dir.path().join("pasted.srt");
+    fs::write(&sub1, "1\n00:00:00,000 --> 00:00:02,000\nFirst line\n").unwrap();
+    fs::write(
+        &sub2,
+        "WEBVTT\n\n00:00:00.000 --> 00:00:02.000\nSecond line\n",
+    )
+    .unwrap();
+    fs::write(&sub3, "1\n00:00:00,000 --> 00:00:02,000\nPasted line\n").unwrap();
+
+    let mut driver = new_driver(dir.path());
+    driver.send(Message::HandleDroppedSources(vec![
+        MediaSource::File { path: video },
+        MediaSource::File { path: sub1 },
+        MediaSource::File { path: sub2 },
+    ]));
+    driver.run_until("video opened with both dropped subtitles", |d| {
+        d.with(|reel| match &reel.session {
+            Session::Playing(active) => {
+                let labels: Vec<&str> = active
+                    .state
+                    .subtitle_tracks
+                    .iter()
+                    .map(|t| t.label.as_str())
+                    .collect();
+                labels.contains(&"first.srt") && labels.contains(&"second.vtt")
+            }
+            _ => false,
+        })
+    });
+
+    // Pasting a subtitle path as plain text attaches it instead of opening as a video.
+    driver.send(Message::ClipboardTextRead(Some(sub3.display().to_string())));
+    driver.run_until("pasted subtitle attached", |d| {
+        d.with(|reel| match &reel.session {
+            Session::Playing(active) => active
+                .state
+                .subtitle_tracks
+                .iter()
+                .any(|t| t.label == "pasted.srt"),
+            _ => false,
+        })
+    });
+}
+
+#[test]
+fn seek_relative_forward_advances_when_duration_is_zero() {
+    let dir = tempfile::tempdir().unwrap();
+    let video = write_test_mp4(dir.path(), "live.mp4");
+    let mut driver = new_driver(dir.path());
+    driver.send(Message::OpenSource(MediaSource::File { path: video }));
+    driver.run_until("playing", |d| {
+        d.with(|reel| matches!(reel.session, Session::Playing(_)))
+    });
+
+    let (generation, source, title, player, mut current_state) =
+        driver.with(|reel| match &reel.session {
+            Session::Playing(active) => (
+                active.generation,
+                active.source.clone(),
+                active.title.clone(),
+                active.player.clone(),
+                active.state.clone(),
+            ),
+            _ => panic!("expected playing"),
+        });
+
+    current_state.position = Duration::from_secs(2);
+    current_state.duration = Duration::ZERO;
+    let mut app = Reel::new(driver.sender(), dir.path().join("seek.json"), false);
+    app.session = Session::Playing(Box::new(ActivePlayback {
+        generation,
+        source,
+        title,
+        player,
+        state: current_state,
+        controls_visible: true,
+        pending_resume: None,
+        last_rendered_pos_ms: 2_000,
+        last_saved_at: std::time::Instant::now(),
+    }));
+
+    assert!(meridian_toolkit::App::update_changed(
+        &mut app,
+        Message::SeekRelative(10)
+    ));
+    let Session::Playing(active) = &app.session else {
+        panic!("expected playing");
+    };
+    assert!(
+        active.state.position >= Duration::from_secs(2),
+        "forward seek with zero duration must not rewind to 0:00, got {:?}",
+        active.state.position
+    );
+}
+
+#[test]
+fn back_to_start_before_resume_seek_settles_preserves_resume_position() {
+    let dir = tempfile::tempdir().unwrap();
+    let video = write_test_mp4(dir.path(), "resume.mp4");
+    let mut driver = new_driver(dir.path());
+    driver.send(Message::OpenSource(MediaSource::File { path: video }));
+    driver.run_until("playing", |d| {
+        d.with(|reel| matches!(reel.session, Session::Playing(_)))
+    });
+
+    let (generation, title, player, current_state) = driver.with(|reel| match &reel.session {
+        Session::Playing(active) => (
+            active.generation,
+            active.title.clone(),
+            active.player.clone(),
+            active.state.clone(),
+        ),
+        _ => panic!("expected playing"),
+    });
+    // Reset player position to 0 to represent an unsettled initial resume seek
+    // (for example a remote stream opened with `start_at` before first frame).
+    player.pause();
+    player.seek(Duration::ZERO);
+    let url_source = MediaSource::Url {
+        url: "https://media.example.org/watch/movie.mp4".to_owned(),
+    };
+    let mut app = Reel::new(driver.sender(), dir.path().join("resume_state.json"), false);
+    app.state.record_open(&url_source, "Movie");
+    app.state.record_progress(
+        &url_source,
+        "Movie",
+        Duration::from_secs(125),
+        Duration::from_mins(10),
+        false,
+    );
+    app.session = Session::Playing(Box::new(ActivePlayback {
+        generation,
+        source: url_source.clone(),
+        title,
+        player: player.clone(),
+        state: current_state.clone(),
+        controls_visible: true,
+        pending_resume: Some(Duration::from_secs(125)),
+        last_rendered_pos_ms: 0,
+        last_saved_at: std::time::Instant::now(),
+    }));
+
+    // Backing out while reported position is still 0 preserves the saved timestamp.
+    meridian_toolkit::App::update(&mut app, Message::BackToStart);
+    assert_eq!(
+        app.state.resume_position(&url_source),
+        Duration::from_secs(125),
+        "backing out before initial resume seek settles must preserve saved resume timestamp"
+    );
+
+    // Explicitly seeking to 0:00 clears pending_resume and resets saved progress.
+    app.session = Session::Playing(Box::new(ActivePlayback {
+        generation: generation + 1,
+        source: url_source.clone(),
+        title: "Movie".to_owned(),
+        player,
+        state: current_state,
+        controls_visible: true,
+        pending_resume: Some(Duration::from_secs(125)),
+        last_rendered_pos_ms: 0,
+        last_saved_at: std::time::Instant::now(),
+    }));
+    meridian_toolkit::App::update(&mut app, Message::Video(VideoEvent::Seek(Duration::ZERO)));
+    assert_eq!(app.state.resume_position(&url_source), Duration::ZERO);
+}
+
+#[test]
+fn f_shortcut_only_toggles_fullscreen_during_playback() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut driver = new_driver(dir.path());
+    driver.shortcut("f");
+    assert!(
+        !driver.with(|reel| reel.chrome.fullscreen),
+        "f must not toggle fullscreen on the Start page"
+    );
+    assert_eq!(driver.fullscreen_asked(), None);
+}
+
+#[test]
+fn stage_pointer_uses_dynamic_toolbar_height_and_start_page_subtitle_drop_warns() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut driver = new_driver(dir.path());
+
+    driver.with(|reel| reel.chrome.toolbar_height.set(52.0));
+    driver.send(Message::StagePointer(Some((120.0, 48.0))));
+    assert!(
+        driver.with(|reel| reel.chrome.pointer_in_toolbar),
+        "pointer at y=48 must stay in toolbar when toolbar_height is 52"
+    );
+    driver.send(Message::StagePointer(Some((120.0, 56.0))));
+    assert!(!driver.with(|reel| reel.chrome.pointer_in_toolbar));
+
+    let sub = dir.path().join("orphan.srt");
+    fs::write(&sub, "1\n00:00:00,000 --> 00:00:01,000\nHi\n").unwrap();
+    driver.send(Message::HandleDroppedSources(vec![MediaSource::File {
+        path: sub,
+    }]));
+    assert!(
+        driver.shows("Open a video before loading subtitles"),
+        "{:?}",
+        driver.texts()
+    );
 }

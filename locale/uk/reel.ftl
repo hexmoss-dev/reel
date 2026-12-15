@@ -52,6 +52,7 @@ toast-invalid-url = Введіть коректну адресу http:// або 
 toast-clipboard-empty = У буфері обміну немає відеофайлу або посилання
 toast-subtitle-loaded = Субтитри завантажено: { $label }
 toast-subtitle-failed = Не вдалося завантажити субтитри: { $error }
+toast-drop-subtitle-no-video = Спочатку відкрийте відео, щоб завантажити субтитри
 toast-recents-cleared = Історію перегляду очищено
 
 shortcut-play-pause = Відтворити або призупинити

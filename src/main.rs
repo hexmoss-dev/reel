@@ -10,21 +10,26 @@ mod ui;
 mod url;
 
 use std::{
+    cell::Cell,
     path::PathBuf,
     process::ExitCode,
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, Instant},
 };
 
 use meridian_toolkit::{
     TOOLBAR, files,
     prelude::*,
+    toolbar_height,
     video::{StreamOptions, StreamSource, VideoEvent, VideoMetadata, VideoPlayer, VideoState},
 };
 
 use crate::{
     playback::{is_subtitle_path, mpris_identity},
-    state::{MediaSource, ReelState},
+    state::{MIN_RESUME_SECS, MediaSource, ReelState, StateSaver},
     subtitles::LoadedSubtitle,
     url::{RemoteSubtitle, ResolvedStream, UrlKind, YT_DLP_TIMEOUT},
 };
@@ -118,9 +123,10 @@ pub enum Message {
         generation: u64,
         tracks: Vec<LoadedSubtitle>,
     },
-    ExternalSubtitleReady {
+    ExternalSubtitlesReady {
         generation: u64,
-        result: Result<LoadedSubtitle, String>,
+        task_id: u64,
+        results: Vec<Result<LoadedSubtitle, String>>,
     },
     Video(VideoEvent),
     SeekRelative(i64),
@@ -152,6 +158,7 @@ pub struct ActivePlayback {
     pub player: VideoPlayer,
     pub state: VideoState,
     pub controls_visible: bool,
+    pub pending_resume: Option<Duration>,
     pub last_rendered_pos_ms: u64,
     pub last_saved_at: Instant,
 }
@@ -176,6 +183,7 @@ pub struct StageChrome {
     pub fullscreen: bool,
     pub window_width: f32,
     pub window_height: f32,
+    pub toolbar_height: Cell<f32>,
     pub drop_hover: bool,
     pub pointer_in_toolbar: bool,
 }
@@ -186,6 +194,7 @@ impl Default for StageChrome {
             fullscreen: false,
             window_width: DEFAULT_WIDTH,
             window_height: DEFAULT_HEIGHT,
+            toolbar_height: Cell::new(TOOLBAR),
             drop_hover: false,
             pointer_in_toolbar: false,
         }
@@ -194,7 +203,7 @@ impl Default for StageChrome {
 
 pub struct Reel {
     sender: Sender<Message>,
-    state_file: PathBuf,
+    state_saver: StateSaver,
     mpris_enabled: bool,
     pub(crate) state: ReelState,
     pub(crate) session: Session,
@@ -202,17 +211,26 @@ pub struct Reel {
     pub(crate) url_dialog_open: bool,
     pub(crate) url_input: String,
     generation: u64,
+    next_subtitle_task_id: u64,
     active_task: Option<Task>,
-    subtitle_task: Option<Task>,
+    yt_dlp_cancel: Option<Arc<AtomicBool>>,
+    sidecar_subtitle_task: Option<Task>,
+    embedded_subtitle_task: Option<Task>,
+    external_subtitle_tasks: Vec<(u64, Task)>,
+    pending_subtitles: Vec<PathBuf>,
     chooser_task: Option<Task>,
 }
 
 impl Reel {
     pub(crate) fn new(sender: Sender<Message>, state_file: PathBuf, mpris_enabled: bool) -> Self {
         let state = ReelState::load(&state_file);
+        #[cfg(test)]
+        let state_saver = StateSaver::inline(state_file);
+        #[cfg(not(test))]
+        let state_saver = StateSaver::background(state_file);
         Self {
             sender,
-            state_file,
+            state_saver,
             mpris_enabled,
             state,
             session: Session::Start,
@@ -220,8 +238,13 @@ impl Reel {
             url_dialog_open: false,
             url_input: String::new(),
             generation: 0,
+            next_subtitle_task_id: 0,
             active_task: None,
-            subtitle_task: None,
+            yt_dlp_cancel: None,
+            sidecar_subtitle_task: None,
+            embedded_subtitle_task: None,
+            external_subtitle_tasks: Vec::new(),
+            pending_subtitles: Vec::new(),
             chooser_task: None,
         }
     }
@@ -238,7 +261,7 @@ impl Reel {
                 return changed;
             }
             Message::StagePointer(at) => {
-                let in_toolbar = at.is_some_and(|(_, y)| y <= TOOLBAR);
+                let in_toolbar = at.is_some_and(|(_, y)| y <= self.chrome.toolbar_height.get());
                 let changed = self.chrome.pointer_in_toolbar != in_toolbar;
                 self.chrome.pointer_in_toolbar = in_toolbar;
                 return changed;
@@ -296,9 +319,11 @@ impl Reel {
             Message::LocalSubtitlesReady { generation, tracks } => {
                 self.attach_local_subtitles(generation, tracks)
             }
-            Message::ExternalSubtitleReady { generation, result } => {
-                self.attach_external_subtitle(generation, result)
-            }
+            Message::ExternalSubtitlesReady {
+                generation,
+                task_id,
+                results,
+            } => self.attach_external_subtitles(generation, task_id, results),
             Message::Video(event) => self.apply_video_event(event),
             Message::SeekRelative(delta_secs) => self.seek_relative(delta_secs),
             Message::StepRate(delta) => self.step_rate(delta),
@@ -367,9 +392,19 @@ impl Reel {
         }
         if let Some(source) = video_source {
             self.open_source(source);
+            self.pending_subtitles = subtitle_paths;
+        } else if !subtitle_paths.is_empty() {
+            self.load_or_queue_subtitles(subtitle_paths);
         }
-        for path in subtitle_paths {
-            self.load_external_subtitle_path(path);
+    }
+
+    fn load_or_queue_subtitles(&mut self, paths: Vec<PathBuf>) {
+        match &self.session {
+            Session::Playing(_) => self.load_external_subtitle_paths(paths),
+            Session::Loading { .. } => self.pending_subtitles.extend(paths),
+            Session::Start | Session::Error { .. } => {
+                self.sender.toast(tr!("toast-drop-subtitle-no-video"));
+            }
         }
     }
 
@@ -474,9 +509,11 @@ impl Reel {
             title,
             resolving_url: true,
         };
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.yt_dlp_cancel = Some(Arc::clone(&cancel));
         self.active_task = Some(self.sender.spawn(async move {
             let result = meridian_loop::off_thread(move || {
-                url::resolve_with_yt_dlp(&url, YT_DLP_TIMEOUT)
+                url::resolve_with_yt_dlp(&url, YT_DLP_TIMEOUT, &cancel)
                     .map(Arc::new)
                     .map_err(|err| err.to_string())
             })
@@ -501,6 +538,7 @@ impl Reel {
         if generation != self.generation {
             return false;
         }
+        self.yt_dlp_cancel = None;
         let resolved = match result {
             Ok(resolved) => resolved,
             Err(message) => {
@@ -595,6 +633,8 @@ impl Reel {
 
         let state = player.state();
         let controls_visible = player.controls_visible();
+        let pending_resume =
+            (open.resume_at >= Duration::from_secs(MIN_RESUME_SECS)).then_some(open.resume_at);
         let last_rendered_pos_ms = duration_ms(state.position);
         self.chrome.pointer_in_toolbar = false;
         self.session = Session::Playing(Box::new(ActivePlayback {
@@ -604,9 +644,14 @@ impl Reel {
             player,
             state,
             controls_visible,
+            pending_resume,
             last_rendered_pos_ms,
             last_saved_at: Instant::now(),
         }));
+        let pending_subtitles = std::mem::take(&mut self.pending_subtitles);
+        if !pending_subtitles.is_empty() {
+            self.load_external_subtitle_paths(pending_subtitles);
+        }
         true
     }
 
@@ -618,17 +663,27 @@ impl Reel {
         remote_subtitles: Vec<RemoteSubtitle>,
     ) {
         if let Some(path) = source.as_path() {
-            let path = path.to_path_buf();
-            self.subtitle_task = Some(self.sender.spawn(async move {
-                let tracks =
-                    meridian_loop::off_thread(move || subtitles::load_local_subtitles(&path))
-                        .await
-                        .unwrap_or_default();
+            let sidecar_path = path.to_path_buf();
+            self.sidecar_subtitle_task = Some(self.sender.spawn(async move {
+                let tracks = meridian_loop::off_thread(move || {
+                    subtitles::load_sidecar_subtitles(&sidecar_path)
+                })
+                .await
+                .unwrap_or_default();
+                Message::LocalSubtitlesReady { generation, tracks }
+            }));
+            let embedded_path = path.to_path_buf();
+            self.embedded_subtitle_task = Some(self.sender.spawn(async move {
+                let tracks = meridian_loop::off_thread(move || {
+                    subtitles::extract_embedded_subtitles(&embedded_path)
+                })
+                .await
+                .unwrap_or_default();
                 Message::LocalSubtitlesReady { generation, tracks }
             }));
         } else if !remote_subtitles.is_empty() {
             let sub_player = player.clone();
-            self.subtitle_task = Some(self.sender.spawn(async move {
+            self.embedded_subtitle_task = Some(self.sender.spawn(async move {
                 for remote in remote_subtitles {
                     if let Err(error) = sub_player
                         .add_subtitle_url(
@@ -666,38 +721,47 @@ impl Reel {
         true
     }
 
-    fn attach_external_subtitle(
+    fn attach_external_subtitles(
         &mut self,
         generation: u64,
-        result: Result<LoadedSubtitle, String>,
+        task_id: u64,
+        results: Vec<Result<LoadedSubtitle, String>>,
     ) -> bool {
+        self.external_subtitle_tasks
+            .retain(|(id, _)| *id != task_id);
         let Session::Playing(active) = &mut self.session else {
             return false;
         };
         if active.generation != generation {
             return false;
         }
-        match result {
-            Ok(track) => match active.player.add_subtitles(
-                &track.content,
-                track.label.clone(),
-                track.language,
-            ) {
-                Ok(idx) => {
-                    active.player.select_subtitle_track(Some(idx));
-                    active.state = active.player.state();
-                    self.sender
-                        .toast(tr!("toast-subtitle-loaded", label = track.label));
-                }
+        let mut last_loaded: Option<(usize, String)> = None;
+        for result in results {
+            match result {
+                Ok(track) => match active.player.add_subtitles(
+                    &track.content,
+                    track.label.clone(),
+                    track.language,
+                ) {
+                    Ok(idx) => {
+                        last_loaded = Some((idx, track.label));
+                    }
+                    Err(error) => {
+                        self.sender
+                            .toast(tr!("toast-subtitle-failed", error = error.to_string()));
+                    }
+                },
                 Err(error) => {
                     self.sender
-                        .toast(tr!("toast-subtitle-failed", error = error.to_string()));
+                        .toast(tr!("toast-subtitle-failed", error = error));
                 }
-            },
-            Err(error) => {
-                self.sender
-                    .toast(tr!("toast-subtitle-failed", error = error));
             }
+        }
+        if let Some((idx, label)) = last_loaded {
+            active.player.select_subtitle_track(Some(idx));
+            active.state = active.player.state();
+            self.sender
+                .toast(tr!("toast-subtitle-loaded", label = label));
         }
         true
     }
@@ -706,6 +770,9 @@ impl Reel {
         let Session::Playing(active) = &mut self.session else {
             return false;
         };
+        if matches!(event, VideoEvent::Seek(_)) {
+            active.pending_resume = None;
+        }
         active.player.apply(event);
         active.state = active.player.state();
         active.controls_visible = active.player.controls_visible();
@@ -735,7 +802,12 @@ impl Reel {
         let target = if delta_secs < 0 {
             pos.saturating_sub(Duration::from_secs(delta_secs.unsigned_abs()))
         } else {
-            (pos + Duration::from_secs(delta_secs as u64)).min(active.state.duration)
+            let advanced = pos.saturating_add(Duration::from_secs(delta_secs.cast_unsigned()));
+            if active.state.duration.is_zero() {
+                advanced
+            } else {
+                advanced.min(active.state.duration)
+            }
         };
         self.apply_video_event(VideoEvent::Seek(target))
     }
@@ -775,6 +847,9 @@ impl Reel {
                 || next_ms.abs_diff(active.last_rendered_pos_ms) >= SEEK_TICK_MIN_DELTA_MS);
         let changed = discrete_changed || pos_visible_changed;
 
+        if next.position >= Duration::from_secs(MIN_RESUME_SECS) || next.ended {
+            active.pending_resume = None;
+        }
         active.state = next;
         active.controls_visible = controls_visible;
         if changed {
@@ -793,9 +868,7 @@ impl Reel {
     }
 
     fn save_state_async(&self) {
-        let snapshot = self.state.clone();
-        let path = self.state_file.clone();
-        meridian_loop::spawn_off_thread(move || snapshot.save(&path));
+        self.state_saver.save_async(self.state.clone());
     }
 
     fn record_active_progress(&mut self) -> bool {
@@ -805,13 +878,19 @@ impl Reel {
         let current = active.player.state();
         self.state.volume = current.volume.clamp(0.0, 1.0);
         self.state.muted = current.muted;
-        self.state.record_progress(
-            &active.source,
-            &active.title,
-            current.position,
-            current.duration,
-            current.ended,
-        );
+        let resume_still_pending = active.pending_resume.is_some()
+            && current.position < Duration::from_secs(MIN_RESUME_SECS)
+            && !current.ended;
+        if !resume_still_pending {
+            active.pending_resume = None;
+            self.state.record_progress(
+                &active.source,
+                &active.title,
+                current.position,
+                current.duration,
+                current.ended,
+            );
+        }
         active.last_saved_at = Instant::now();
         true
     }
@@ -823,14 +902,19 @@ impl Reel {
     }
 
     fn save_active_progress_sync(&mut self) {
-        if self.record_active_progress() {
-            self.state.save(&self.state_file);
-        }
+        self.record_active_progress();
+        self.state_saver.save_sync(self.state.clone());
     }
 
     fn stop_active_player(&mut self) {
+        if let Some(cancel) = self.yt_dlp_cancel.take() {
+            cancel.store(true, Ordering::Release);
+        }
         self.active_task = None;
-        self.subtitle_task = None;
+        self.sidecar_subtitle_task = None;
+        self.embedded_subtitle_task = None;
+        self.external_subtitle_tasks.clear();
+        self.pending_subtitles.clear();
         if let Session::Playing(active) = &self.session {
             active.player.stop();
         }
@@ -895,8 +979,8 @@ impl Reel {
         self.chooser_task = None;
         match result {
             Ok(paths) => {
-                if let Some(first) = paths.into_iter().next() {
-                    self.load_external_subtitle_path(first);
+                if !paths.is_empty() {
+                    self.load_or_queue_subtitles(paths);
                 }
                 false
             }
@@ -907,19 +991,31 @@ impl Reel {
         }
     }
 
-    fn load_external_subtitle_path(&mut self, path: PathBuf) {
+    fn load_external_subtitle_paths(&mut self, paths: Vec<PathBuf>) {
         let Session::Playing(active) = &self.session else {
             return;
         };
         let generation = active.generation;
-        self.subtitle_task = Some(self.sender.spawn(async move {
-            let result = meridian_loop::off_thread(move || {
-                subtitles::load_subtitle_file(&path, None).map_err(|err| err.to_string())
+        self.next_subtitle_task_id = self.next_subtitle_task_id.wrapping_add(1);
+        let task_id = self.next_subtitle_task_id;
+        let task = self.sender.spawn(async move {
+            let results = meridian_loop::off_thread(move || {
+                paths
+                    .into_iter()
+                    .map(|path| {
+                        subtitles::load_subtitle_file(&path, None).map_err(|err| err.to_string())
+                    })
+                    .collect()
             })
             .await
-            .unwrap_or_else(|_| Err("subtitle loader worker stopped".to_owned()));
-            Message::ExternalSubtitleReady { generation, result }
-        }));
+            .unwrap_or_else(|_| vec![Err("subtitle loader worker stopped".to_owned())]);
+            Message::ExternalSubtitlesReady {
+                generation,
+                task_id,
+                results,
+            }
+        });
+        self.external_subtitle_tasks.push((task_id, task));
     }
 
     fn submit_url_dialog(&mut self) {
@@ -959,7 +1055,7 @@ impl Reel {
             self.sender.toast(tr!("toast-clipboard-empty"));
             return false;
         };
-        self.open_source(source);
+        self.handle_sources(vec![source]);
         true
     }
 
@@ -1037,6 +1133,9 @@ impl App for Reel {
     }
 
     fn body(&self, cx: &Context) -> Body<Message> {
+        self.chrome
+            .toolbar_height
+            .set(toolbar_height(cx.style().corner_scale));
         let window_title = match &self.session {
             Session::Start => "Reel".to_owned(),
             Session::Loading { title, .. } | Session::Error { title, .. } => {
@@ -1059,10 +1158,10 @@ impl App for Reel {
                 .shortcut("<Control>o", Message::ChooseFile)
                 .shortcut("<Control>l", Message::ShowUrlDialog)
                 .shortcut("<Control>v", Message::Paste)
-                .shortcut("f", Message::ToggleFullscreen)
                 .shortcut("F11", Message::ToggleFullscreen);
             if matches!(self.session, Session::Playing(_)) {
                 body = body
+                    .shortcut("f", Message::ToggleFullscreen)
                     .shortcut("<Control><Shift>s", Message::ChooseSubtitleFile)
                     .shortcut("k", Message::Video(VideoEvent::TogglePlay))
                     .shortcut(

@@ -4,6 +4,7 @@ use std::{
     collections::BTreeSet,
     io::{self, Read},
     process::{Command, Stdio},
+    sync::atomic::{AtomicBool, Ordering},
     thread,
     time::{Duration, Instant},
 };
@@ -34,6 +35,8 @@ pub enum UrlError {
     YtDlpNotInstalled,
     #[error("yt-dlp timed out after {} seconds", .0.as_secs())]
     YtDlpTimeout(Duration),
+    #[error("URL resolution canceled")]
+    Canceled,
     #[error("yt-dlp failed: {0}")]
     YtDlpFailed(String),
     #[error("could not parse yt-dlp output: {0}")]
@@ -59,7 +62,6 @@ pub struct ResolvedStream {
     pub qualities: Vec<QualityOption>,
     pub initial_quality: usize,
     pub subtitles: Vec<RemoteSubtitle>,
-    pub thumbnail_url: Option<String>,
 }
 
 impl ResolvedStream {
@@ -118,12 +120,20 @@ pub fn classify_url(raw: &str) -> Result<UrlKind, UrlError> {
     }
 }
 
-/// Resolves a web video URL via `yt-dlp` off the main thread with a hard timeout.
+/// Resolves a web video URL via `yt-dlp` off the main thread with a hard timeout
+/// and cooperative cancellation.
 ///
 /// # Errors
-/// Returns a [`UrlError`] if `yt-dlp` is missing, times out, exits non-zero,
-/// or yields no playable stream.
-pub fn resolve_with_yt_dlp(url: &str, timeout: Duration) -> Result<ResolvedStream, UrlError> {
+/// Returns a [`UrlError`] if `yt-dlp` is missing, canceled, times out, exits
+/// non-zero, or yields no playable stream.
+pub fn resolve_with_yt_dlp(
+    url: &str,
+    timeout: Duration,
+    cancel: &AtomicBool,
+) -> Result<ResolvedStream, UrlError> {
+    if cancel.load(Ordering::Acquire) {
+        return Err(UrlError::Canceled);
+    }
     let _ = classify_url(url)?;
     let mut child = Command::new("yt-dlp")
         .args([
@@ -146,7 +156,7 @@ pub fn resolve_with_yt_dlp(url: &str, timeout: Duration) -> Result<ResolvedStrea
     let stdout_thread = thread::spawn(move || read_pipe_bounded(stdout_pipe, 16 << 20));
     let stderr_thread = thread::spawn(move || read_pipe_bounded(stderr_pipe, 256 << 10));
 
-    let status = wait_with_timeout(&mut child, timeout)?;
+    let status = wait_with_timeout(&mut child, timeout, cancel)?;
     let stdout = stdout_thread.join().unwrap_or_default();
     let stderr = stderr_thread.join().unwrap_or_default();
 
@@ -170,9 +180,15 @@ fn map_spawn_error(error: &io::Error) -> UrlError {
 fn wait_with_timeout(
     child: &mut std::process::Child,
     timeout: Duration,
+    cancel: &AtomicBool,
 ) -> Result<std::process::ExitStatus, UrlError> {
     let deadline = Instant::now() + timeout;
     loop {
+        if cancel.load(Ordering::Acquire) {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(UrlError::Canceled);
+        }
         match child.try_wait() {
             Ok(Some(status)) => return Ok(status),
             Ok(None) => {
@@ -220,14 +236,13 @@ pub fn parse_yt_dlp_json(raw: &str) -> Result<ResolvedStream, UrlError> {
     let doc: YtDlpDoc =
         serde_json::from_str(raw).map_err(|err| UrlError::InvalidJson(err.to_string()))?;
     let qualities = collect_compatible_qualities(&doc.formats);
-    let (stream_url, headers, initial_quality) =
-        select_stream(&doc, &qualities).ok_or(UrlError::NoPlayableStream)?;
+    let (stream_url, headers, qualities, initial_quality) =
+        select_stream(&doc, qualities).ok_or(UrlError::NoPlayableStream)?;
     let subtitles = collect_remote_subtitles(&doc.subtitles);
     let title = doc
         .title
         .filter(|value| !value.trim().is_empty())
         .unwrap_or_else(|| "Stream".to_owned());
-    let thumbnail_url = doc.thumbnail.filter(|value| !value.trim().is_empty());
 
     Ok(ResolvedStream {
         title,
@@ -236,31 +251,38 @@ pub fn parse_yt_dlp_json(raw: &str) -> Result<ResolvedStream, UrlError> {
         qualities,
         initial_quality,
         subtitles,
-        thumbnail_url,
     })
 }
 
 fn select_stream(
     doc: &YtDlpDoc,
-    qualities: &[QualityOption],
-) -> Option<(String, StreamHeaders, usize)> {
+    qualities: Vec<QualityOption>,
+) -> Option<(String, StreamHeaders, Vec<QualityOption>, usize)> {
     if let Some(url) = doc.url.as_deref().filter(|u| is_http(u)) {
-        let initial = qualities.iter().position(|opt| opt.url == url).unwrap_or(0);
+        if let Some(initial) = qualities.iter().position(|opt| opt.url == url) {
+            return Some((
+                url.to_owned(),
+                headers_from_map(doc.http_headers.as_ref()),
+                qualities,
+                initial,
+            ));
+        }
         return Some((
             url.to_owned(),
             headers_from_map(doc.http_headers.as_ref()),
-            initial,
+            Vec::new(),
+            0,
         ));
     }
     let best_idx = qualities.len().checked_sub(1)?;
-    let best = qualities.get(best_idx)?;
+    let best_url = qualities.get(best_idx)?.url.clone();
     let headers = doc
         .formats
         .iter()
-        .find(|fmt| fmt.url.as_deref() == Some(best.url.as_str()))
+        .find(|fmt| fmt.url.as_deref() == Some(best_url.as_str()))
         .and_then(|fmt| fmt.http_headers.as_ref())
         .or(doc.http_headers.as_ref());
-    Some((best.url.clone(), headers_from_map(headers), best_idx))
+    Some((best_url, headers_from_map(headers), qualities, best_idx))
 }
 
 fn collect_compatible_qualities(formats: &[YtDlpFormat]) -> Vec<QualityOption> {
@@ -389,14 +411,17 @@ fn collect_remote_subtitles(
 }
 
 fn is_http(url: &str) -> bool {
-    url.starts_with("http://") || url.starts_with("https://")
+    url.get(..7)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("http://"))
+        || url
+            .get(..8)
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case("https://"))
 }
 
 #[derive(Deserialize)]
 struct YtDlpDoc {
     title: Option<String>,
     url: Option<String>,
-    thumbnail: Option<String>,
     http_headers: Option<std::collections::BTreeMap<String, String>>,
     #[serde(default)]
     formats: Vec<YtDlpFormat>,
@@ -574,5 +599,63 @@ mod tests {
         }"#;
         let resolved = parse_yt_dlp_json(top_level).expect("parses top-level url");
         assert_eq!(resolved.stream_url, "https://cdn.example.org/direct.mp4");
+    }
+
+    #[test]
+    fn parse_yt_dlp_json_accepts_uppercase_schemes_and_omits_mismatched_qualities() {
+        let json = r#"{
+            "title": "Uppercase Direct",
+            "url": "HTTPS://cdn.example.org/master.mp4",
+            "formats": [
+                {
+                    "format_id": "18",
+                    "url": "HTTP://cdn.example.org/360p.mp4",
+                    "ext": "mp4",
+                    "vcodec": "avc1",
+                    "acodec": "mp4a",
+                    "height": 360
+                },
+                {
+                    "format_id": "22",
+                    "url": "HTTPS://cdn.example.org/720p.mp4",
+                    "ext": "mp4",
+                    "vcodec": "avc1",
+                    "acodec": "mp4a",
+                    "height": 720
+                }
+            ],
+            "subtitles": {
+                "en": [
+                    {"ext": "vtt", "url": "HTTPS://cdn.example.org/en.vtt", "name": "English"}
+                ]
+            }
+        }"#;
+        let resolved = parse_yt_dlp_json(json).expect("accepts uppercase HTTP(S) schemes");
+        assert_eq!(resolved.stream_url, "HTTPS://cdn.example.org/master.mp4");
+        assert!(
+            resolved.qualities.is_empty(),
+            "qualities must be cleared when top-level url is absent from formats"
+        );
+        assert_eq!(resolved.subtitles.len(), 1);
+        assert_eq!(resolved.subtitles[0].url, "HTTPS://cdn.example.org/en.vtt");
+    }
+
+    #[test]
+    fn wait_with_timeout_kills_child_when_canceled() {
+        let mut child = Command::new("sleep")
+            .arg("10")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn sleep");
+        let cancel = AtomicBool::new(true);
+        let started = Instant::now();
+        let result = wait_with_timeout(&mut child, Duration::from_secs(10), &cancel);
+        assert!(matches!(result, Err(UrlError::Canceled)));
+        assert!(
+            started.elapsed() < Duration::from_secs(1),
+            "cancel must terminate subprocess immediately"
+        );
     }
 }

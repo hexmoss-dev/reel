@@ -135,13 +135,6 @@ pub fn load_sidecar_subtitles(video_path: &Path) -> Vec<LoadedSubtitle> {
     tracks
 }
 
-/// Discovers sidecar subtitles and extracts embedded MKV/MP4 text tracks for `video_path`.
-pub fn load_local_subtitles(video_path: &Path) -> Vec<LoadedSubtitle> {
-    let mut tracks = load_sidecar_subtitles(video_path);
-    tracks.extend(extract_embedded_subtitles(video_path));
-    tracks
-}
-
 /// Extracts embedded text subtitle tracks from a local MKV or MP4 container.
 pub fn extract_embedded_subtitles(video_path: &Path) -> Vec<LoadedSubtitle> {
     let Ok(mut file) = fs::File::open(video_path) else {
