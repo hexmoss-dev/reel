@@ -359,6 +359,47 @@ fn start_page_shows_empty_actions_when_no_recents() {
 }
 
 #[test]
+fn narrow_empty_start_centers_stacked_actions() {
+    let dir = tempfile::tempdir().unwrap();
+    let state_file = dir.path().join("state.json");
+    let mut driver = AppDriver::with_size(420.0, 480.0, move |sender| {
+        Reel::new(sender, state_file, false)
+    });
+    assert_eq!(
+        driver.with(Reel::layout).tier,
+        crate::ui::LayoutTier::Compact
+    );
+
+    let mut hit_y = None;
+    for y in (120..460).step_by(8) {
+        driver.click_at(210.0, y as f32);
+        if driver.shows("Open URL") {
+            hit_y = Some(y as f32);
+            driver.send(Message::CloseUrlDialog);
+            break;
+        }
+    }
+    let y = hit_y.expect("Open URL button should span the horizontal center of a 420px window");
+
+    let mut min_x = None;
+    let mut max_x = None;
+    for x in (0..=420).step_by(4) {
+        driver.click_at(x as f32, y);
+        if driver.shows("Open URL") {
+            min_x.get_or_insert(x as f32);
+            max_x = Some(x as f32);
+            driver.send(Message::CloseUrlDialog);
+        }
+    }
+    let (left, right) = (min_x.unwrap(), max_x.unwrap());
+    let center = f32::midpoint(left, right);
+    assert!(
+        (center - 210.0).abs() <= 8.0,
+        "expected stacked empty-state actions centered near x=210, got [{left}, {right}] (center={center})"
+    );
+}
+
+#[test]
 fn start_page_renders_recents_with_resume_and_supports_remove_and_clear() {
     let dir = tempfile::tempdir().unwrap();
     let state_file = dir.path().join("state.json");

@@ -151,7 +151,7 @@ fn empty_start_view(layout: LayoutClass) -> View<Message> {
     let actions: View<Message> = if layout.tier == LayoutTier::Compact {
         col![open_file.expand_width(), open_url.expand_width()]
             .spacing(8.0)
-            .align(Align::Fill, Align::Center)
+            .align(Align::Center, Align::Center)
             .max_width(260.0)
             .into()
     } else {
