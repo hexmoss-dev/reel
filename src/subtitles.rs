@@ -113,8 +113,8 @@ pub fn load_subtitle_file(path: &Path, label_override: Option<&str>) -> io::Resu
     })
 }
 
-/// Discovers sidecar subtitles and extracts embedded MKV/MP4 text tracks for `video_path`.
-pub fn load_local_subtitles(video_path: &Path) -> Vec<LoadedSubtitle> {
+/// Loads sidecar subtitle files discovered beside `video_path`.
+pub fn load_sidecar_subtitles(video_path: &Path) -> Vec<LoadedSubtitle> {
     let mut tracks = Vec::new();
     for sidecar in discover_sidecar_subtitles(video_path) {
         match load_subtitle_file(&sidecar.path, Some(&sidecar.label)) {
@@ -132,6 +132,12 @@ pub fn load_local_subtitles(video_path: &Path) -> Vec<LoadedSubtitle> {
             }
         }
     }
+    tracks
+}
+
+/// Discovers sidecar subtitles and extracts embedded MKV/MP4 text tracks for `video_path`.
+pub fn load_local_subtitles(video_path: &Path) -> Vec<LoadedSubtitle> {
+    let mut tracks = load_sidecar_subtitles(video_path);
     tracks.extend(extract_embedded_subtitles(video_path));
     tracks
 }

@@ -10,6 +10,9 @@ use super::{LoadedSubtitle, PlainCue, cues_to_vtt, format_track_label, strip_ass
 const MAX_BOX_BYTES: usize = 8 << 20;
 const MAX_SAMPLE_BYTES: usize = 1 << 20;
 const MAX_CUES: usize = 50_000;
+/// Valid ISO BMFF `WebVTT` samples nest `payl` directly inside `vttc`; depth 4
+/// leaves room for wrappers while preventing stack overflow on crafted input.
+const MAX_WVTT_DEPTH: usize = 4;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Mp4SubFormat {
@@ -281,13 +284,17 @@ fn read_subtitle_samples<R: Read + Seek>(
         if text.is_empty() || dur_ticks == 0 {
             continue;
         }
-        let start =
-            Duration::from_millis((u128::from(start_ticks) * 1000 / u128::from(timescale)) as u64);
-        let end = Duration::from_millis(
-            (u128::from(start_ticks.saturating_add(dur_ticks)) * 1000 / u128::from(timescale))
-                as u64,
-        );
-        cues.push(PlainCue { start, end, text });
+        let start_ms = u64::try_from(u128::from(start_ticks) * 1000 / u128::from(timescale))
+            .unwrap_or(u64::MAX);
+        let end_ms = u64::try_from(
+            u128::from(start_ticks.saturating_add(dur_ticks)) * 1000 / u128::from(timescale),
+        )
+        .unwrap_or(u64::MAX);
+        cues.push(PlainCue {
+            start: Duration::from_millis(start_ms),
+            end: Duration::from_millis(end_ms),
+            text,
+        });
     }
     cues
 }
@@ -295,13 +302,16 @@ fn read_subtitle_samples<R: Read + Seek>(
 fn resolve_sample_offsets(table: &SampleTable) -> Vec<(u64, u32)> {
     let mut out = Vec::with_capacity(table.sizes.len());
     let mut sample_idx = 0;
+    let mut stsc_idx = 0;
     for (chunk_zero, &chunk_offset) in table.offsets.iter().enumerate() {
-        let chunk_num = (chunk_zero + 1) as u32;
+        let chunk_num = u32::try_from(chunk_zero + 1).unwrap_or(u32::MAX);
+        while stsc_idx + 1 < table.stsc.len() && table.stsc[stsc_idx + 1].0 <= chunk_num {
+            stsc_idx += 1;
+        }
         let per_chunk = table
             .stsc
-            .iter()
-            .rev()
-            .find(|(first, _)| *first <= chunk_num)
+            .get(stsc_idx)
+            .filter(|(first, _)| *first <= chunk_num)
             .map_or(1, |(_, count)| *count) as usize;
         let mut offset = chunk_offset;
         for _ in 0..per_chunk {
@@ -348,22 +358,39 @@ fn decode_sample_text(payload: &[u8], format: Mp4SubFormat) -> String {
 }
 
 fn extract_wvtt_payload(payload: &[u8]) -> Option<String> {
+    let mut parts = Vec::new();
+    collect_wvtt_payloads(payload, 0, &mut parts);
+    if parts.is_empty() {
+        None
+    } else {
+        Some(parts.join("\n"))
+    }
+}
+
+fn collect_wvtt_payloads(payload: &[u8], depth: usize, out: &mut Vec<String>) {
+    if depth >= MAX_WVTT_DEPTH {
+        return;
+    }
     let mut pos = 0;
     while pos + 8 <= payload.len() {
-        let size = u32::from_be_bytes(payload[pos..pos + 4].try_into().ok()?) as usize;
+        let Ok(size_bytes) = payload[pos..pos + 4].try_into() else {
+            break;
+        };
+        let size = u32::from_be_bytes(size_bytes) as usize;
         if size < 8 || pos + size > payload.len() {
             break;
         }
         let kind = &payload[pos + 4..pos + 8];
         if kind == b"vttc" {
-            return extract_wvtt_payload(&payload[pos + 8..pos + size]);
-        }
-        if kind == b"payl" {
-            return Some(String::from_utf8_lossy(&payload[pos + 8..pos + size]).into_owned());
+            collect_wvtt_payloads(&payload[pos + 8..pos + size], depth + 1, out);
+        } else if kind == b"payl" {
+            let text = String::from_utf8_lossy(&payload[pos + 8..pos + size]);
+            if !text.is_empty() {
+                out.push(text.into_owned());
+            }
         }
         pos += size;
     }
-    None
 }
 
 fn find_box<R: Read + Seek>(
@@ -524,5 +551,24 @@ mod tests {
         assert_eq!(parsed.cues()[0].start, Duration::ZERO);
         assert_eq!(parsed.cues()[0].end, Duration::from_secs(2));
         assert_eq!(parsed.cues()[0].lines, vec!["Hello MP4"]);
+    }
+
+    #[test]
+    fn extract_wvtt_payload_bounds_nesting_and_collects_multiple_cues() {
+        let two_cues = [
+            mp4_box(*b"vttc", &mp4_box(*b"payl", b"First")),
+            mp4_box(*b"vttc", &mp4_box(*b"payl", b"Second")),
+        ]
+        .concat();
+        assert_eq!(
+            extract_wvtt_payload(&two_cues).as_deref(),
+            Some("First\nSecond")
+        );
+
+        let mut nested = mp4_box(*b"payl", b"Deep");
+        for _ in 0..16 {
+            nested = mp4_box(*b"vttc", &nested);
+        }
+        assert_eq!(extract_wvtt_payload(&nested), None);
     }
 }

@@ -21,6 +21,12 @@ const ID_CODEC_ID: u32 = 0x86;
 const ID_LANGUAGE: u32 = 0x0022_B59C;
 const ID_LANGUAGE_BCP47: u32 = 0x0022_B59D;
 const ID_NAME: u32 = 0x536E;
+const ID_CONTENT_ENCODINGS: u32 = 0x6D80;
+const ID_SEEK_HEAD: u32 = 0x114D_9B74;
+const ID_CUES: u32 = 0x1C53_BB6B;
+const ID_ATTACHMENTS: u32 = 0x1941_A469;
+const ID_CHAPTERS: u32 = 0x1043_A770;
+const ID_TAGS: u32 = 0x1254_C367;
 const ID_CLUSTER: u32 = 0x1F43_B675;
 const ID_TIMESTAMP: u32 = 0xE7;
 const ID_SIMPLE_BLOCK: u32 = 0xA3;
@@ -106,7 +112,14 @@ pub(super) fn extract_from_reader<R: Read + Seek>(reader: &mut R) -> Option<Vec<
                 }
             }
             ID_CLUSTER if !tracks.is_empty() => {
-                parse_cluster(reader, end, scale_ns, &mut tracks, &track_index)?;
+                parse_cluster(
+                    reader,
+                    end,
+                    size == EbmlSize::Unknown,
+                    scale_ns,
+                    &mut tracks,
+                    &track_index,
+                )?;
             }
             _ => {
                 reader.seek(SeekFrom::Start(end)).ok()?;
@@ -118,10 +131,13 @@ pub(super) fn extract_from_reader<R: Read + Seek>(reader: &mut R) -> Option<Vec<
         .into_iter()
         .enumerate()
         .filter(|(_, track)| !track.cues.is_empty())
-        .map(|(idx, track)| LoadedSubtitle {
-            label: format_track_label(track.name.as_deref(), track.language.as_deref(), idx),
-            language: track.language,
-            content: cues_to_vtt(&track.cues),
+        .map(|(idx, mut track)| {
+            track.cues.sort_by_key(|cue| cue.start);
+            LoadedSubtitle {
+                label: format_track_label(track.name.as_deref(), track.language.as_deref(), idx),
+                language: track.language,
+                content: cues_to_vtt(&track.cues),
+            }
         })
         .collect();
     Some(loaded)
@@ -171,6 +187,7 @@ fn parse_track_entry<R: Read + Seek>(reader: &mut R, end: u64) -> Option<TrackEn
     let mut language: Option<String> = None;
     let mut language_bcp47: Option<String> = None;
     let mut name: Option<String> = None;
+    let mut has_content_encoding = false;
 
     while reader.stream_position().ok()? < end {
         let (id, size) = read_element_header(reader, end)?;
@@ -182,13 +199,17 @@ fn parse_track_entry<R: Read + Seek>(reader: &mut R, end: u64) -> Option<TrackEn
             ID_LANGUAGE => language = Some(read_string(reader, size.known()?)?),
             ID_LANGUAGE_BCP47 => language_bcp47 = Some(read_string(reader, size.known()?)?),
             ID_NAME => name = Some(read_string(reader, size.known()?)?),
+            ID_CONTENT_ENCODINGS => {
+                has_content_encoding = true;
+                reader.seek(SeekFrom::Start(child_end)).ok()?;
+            }
             _ => {
                 reader.seek(SeekFrom::Start(child_end)).ok()?;
             }
         }
     }
 
-    if track_type != TRACK_TYPE_SUBTITLE || number == 0 {
+    if track_type != TRACK_TYPE_SUBTITLE || number == 0 || has_content_encoding {
         return Some(TrackEntry::Other);
     }
     let codec = match codec_id.as_str() {
@@ -208,24 +229,55 @@ fn parse_track_entry<R: Read + Seek>(reader: &mut R, end: u64) -> Option<TrackEn
     }))
 }
 
+fn is_segment_child(id: u32) -> bool {
+    matches!(
+        id,
+        ID_CLUSTER
+            | ID_INFO
+            | ID_TRACKS
+            | ID_CUES
+            | ID_SEEK_HEAD
+            | ID_ATTACHMENTS
+            | ID_CHAPTERS
+            | ID_TAGS
+    )
+}
+
 fn parse_cluster<R: Read + Seek>(
     reader: &mut R,
     end: u64,
+    unknown_size: bool,
     scale_ns: u64,
     tracks: &mut [SubTrack],
     track_index: &HashMap<u64, usize>,
 ) -> Option<()> {
     let mut cluster_ts = 0_u64;
     while reader.stream_position().ok()? < end {
+        let elem_start = reader.stream_position().ok()?;
         let Some((id, size)) = read_element_header(reader, end) else {
             break;
         };
+        if unknown_size && is_segment_child(id) {
+            reader.seek(SeekFrom::Start(elem_start)).ok()?;
+            break;
+        }
         let child_end = element_end(reader, size, end)?;
         match id {
             ID_TIMESTAMP => cluster_ts = read_uint(reader, size.known()?)?,
             ID_SIMPLE_BLOCK => {
-                let bytes = read_bytes_bounded(reader, size.known()?)?;
-                record_block(&bytes, cluster_ts, None, scale_ns, tracks, track_index);
+                if let BlockMatch::Matched(track_num, payload) =
+                    read_matching_block(reader, child_end, track_index)?
+                {
+                    record_block_body(
+                        track_num,
+                        &payload,
+                        cluster_ts,
+                        None,
+                        scale_ns,
+                        tracks,
+                        track_index,
+                    );
+                }
             }
             ID_BLOCK_GROUP => {
                 parse_block_group(reader, child_end, cluster_ts, scale_ns, tracks, track_index)?;
@@ -246,23 +298,30 @@ fn parse_block_group<R: Read + Seek>(
     tracks: &mut [SubTrack],
     track_index: &HashMap<u64, usize>,
 ) -> Option<()> {
-    let mut block_bytes: Option<Vec<u8>> = None;
+    let mut matched_block: Option<(u64, Vec<u8>)> = None;
     let mut duration_ticks: Option<u64> = None;
 
     while reader.stream_position().ok()? < end {
         let (id, size) = read_element_header(reader, end)?;
         let child_end = element_end(reader, size, end)?;
         match id {
-            ID_BLOCK => block_bytes = Some(read_bytes_bounded(reader, size.known()?)?),
+            ID_BLOCK => {
+                if let BlockMatch::Matched(track_num, body) =
+                    read_matching_block(reader, child_end, track_index)?
+                {
+                    matched_block = Some((track_num, body));
+                }
+            }
             ID_BLOCK_DURATION => duration_ticks = read_uint(reader, size.known()?),
             _ => {
                 reader.seek(SeekFrom::Start(child_end)).ok()?;
             }
         }
     }
-    if let Some(bytes) = block_bytes {
-        record_block(
-            &bytes,
+    if let Some((track_num, body)) = matched_block {
+        record_block_body(
+            track_num,
+            &body,
             cluster_ts,
             duration_ticks,
             scale_ns,
@@ -273,25 +332,57 @@ fn parse_block_group<R: Read + Seek>(
     Some(())
 }
 
-fn record_block(
-    bytes: &[u8],
+enum BlockMatch {
+    Matched(u64, Vec<u8>),
+    Skipped,
+}
+
+/// Peeks the block's leading track-number VINT and seeks past non-subtitle
+/// blocks without reading or allocating video/audio frame payloads.
+fn read_matching_block<R: Read + Seek>(
+    reader: &mut R,
+    block_end: u64,
+    track_index: &HashMap<u64, usize>,
+) -> Option<BlockMatch> {
+    let Some(track_num) = read_vint(reader, block_end) else {
+        reader.seek(SeekFrom::Start(block_end)).ok()?;
+        return Some(BlockMatch::Skipped);
+    };
+    if !track_index.contains_key(&track_num) {
+        reader.seek(SeekFrom::Start(block_end)).ok()?;
+        return Some(BlockMatch::Skipped);
+    }
+    let pos = reader.stream_position().ok()?;
+    let remaining = block_end.saturating_sub(pos);
+    let Some(body) = read_bytes_bounded(reader, remaining) else {
+        reader.seek(SeekFrom::Start(block_end)).ok()?;
+        return Some(BlockMatch::Skipped);
+    };
+    Some(BlockMatch::Matched(track_num, body))
+}
+
+fn record_block_body(
+    track_num: u64,
+    body: &[u8],
     cluster_ts: u64,
     duration_ticks: Option<u64>,
     scale_ns: u64,
     tracks: &mut [SubTrack],
     track_index: &HashMap<u64, usize>,
 ) {
-    let Some((track_num, header_len)) = parse_vint_slice(bytes) else {
-        return;
-    };
     let Some(&idx) = track_index.get(&track_num) else {
         return;
     };
-    if bytes.len() < header_len + 3 {
+    if body.len() < 3 {
         return;
     }
-    let rel_ts = i16::from_be_bytes([bytes[header_len], bytes[header_len + 1]]);
-    let payload = &bytes[header_len + 3..];
+    let flags = body[2];
+    // Laced blocks carry multiple packed frames; skip rather than emitting raw lacing headers.
+    if flags & 0x06 != 0 {
+        return;
+    }
+    let rel_ts = i16::from_be_bytes([body[0], body[1]]);
+    let payload = &body[3..];
     let track = &mut tracks[idx];
     if track.cues.len() >= MAX_CUES_PER_TRACK {
         return;
@@ -308,8 +399,8 @@ fn record_block(
     let text = match track.codec {
         TextCodec::Plain => strip_ass_tags(&raw),
         TextCodec::Ass => {
-            let body = raw.splitn(9, ',').nth(8).unwrap_or(raw.as_ref());
-            strip_ass_tags(body)
+            let body_text = raw.splitn(9, ',').nth(8).unwrap_or(raw.as_ref());
+            strip_ass_tags(body_text)
         }
     };
     if !text.is_empty() {
@@ -390,18 +481,25 @@ fn read_ebml_size<R: Read>(reader: &mut R) -> Option<EbmlSize> {
     })
 }
 
-fn parse_vint_slice(bytes: &[u8]) -> Option<(u64, usize)> {
-    let first = *bytes.first()?;
-    let leading = first.leading_zeros() as usize;
-    if leading >= 8 || bytes.len() < leading + 1 {
+fn read_vint<R: Read + Seek>(reader: &mut R, limit: u64) -> Option<u64> {
+    let pos = reader.stream_position().ok()?;
+    if pos >= limit {
+        return None;
+    }
+    let mut first = [0_u8; 1];
+    reader.read_exact(&mut first).ok()?;
+    let leading = first[0].leading_zeros() as usize;
+    if leading >= 8 || pos + (leading as u64) + 1 > limit {
         return None;
     }
     let mask = 0xFF_u8 >> (leading + 1);
-    let mut value = u64::from(first & mask);
-    for &byte in &bytes[1..=leading] {
-        value = (value << 8) | u64::from(byte);
+    let mut value = u64::from(first[0] & mask);
+    for _ in 0..leading {
+        let mut next = [0_u8; 1];
+        reader.read_exact(&mut next).ok()?;
+        value = (value << 8) | u64::from(next[0]);
     }
-    Some((value, leading + 1))
+    Some(value)
 }
 
 fn read_uint<R: Read>(reader: &mut R, size: u64) -> Option<u64> {
@@ -491,5 +589,94 @@ mod tests {
         assert_eq!(parsed.cues()[0].start, Duration::from_millis(1100));
         assert_eq!(parsed.cues()[0].end, Duration::from_millis(3100));
         assert_eq!(parsed.cues()[0].lines, vec!["Hello MKV", "Line two"]);
+    }
+
+    fn ebml_elem_u32_size(id: &[u8], body: &[u8]) -> Vec<u8> {
+        let len = body.len() as u32;
+        let mut out = Vec::with_capacity(id.len() + 4 + body.len());
+        out.extend_from_slice(id);
+        out.extend_from_slice(&(0x1000_0000_u32 | len).to_be_bytes());
+        out.extend_from_slice(body);
+        out
+    }
+
+    #[test]
+    fn skips_oversized_non_subtitle_blocks_and_extracts_unknown_size_clusters() {
+        let ebml = ebml_elem(&[0x1A, 0x45, 0xDF, 0xA3], &[]);
+        let track_entry = ebml_elem(
+            &[0xAE],
+            &[
+                ebml_elem(&[0xD7], &[3]),
+                ebml_elem(&[0x83], &[0x11]),
+                ebml_elem(&[0x86], b"S_TEXT/UTF8"),
+                ebml_elem(&[0x22, 0xB5, 0x9C], b"eng"),
+            ]
+            .concat(),
+        );
+        let tracks = ebml_elem(&[0x16, 0x54, 0xAE, 0x6B], &track_entry);
+
+        // Track 1 (video) SimpleBlock > MAX_ELEMENT_BYTES (4 MiB + 16 bytes).
+        let mut big_video = vec![0x81, 0x00, 0x00, 0x00];
+        big_video.resize(MAX_ELEMENT_BYTES + 16, 0xAB);
+        let big_block = ebml_elem_u32_size(&[0xA3], &big_video);
+
+        let mut sub1 = vec![0x83, 0x00, 0x00, 0x00];
+        sub1.extend_from_slice(b"Cluster one");
+        let sub1_block = ebml_elem(&[0xA3], &sub1);
+
+        let mut sub2 = vec![0x83, 0x00, 0x00, 0x00];
+        sub2.extend_from_slice(b"Cluster two");
+        let sub2_block = ebml_elem(&[0xA3], &sub2);
+
+        // Both clusters use unknown EBML size (0xFF).
+        let mut cluster1 = vec![0x1F, 0x43, 0xB6, 0x75, 0xFF];
+        cluster1.extend_from_slice(&ebml_elem(&[0xE7], &[0x03, 0xE8]));
+        cluster1.extend_from_slice(&big_block);
+        cluster1.extend_from_slice(&sub1_block);
+
+        let mut cluster2 = vec![0x1F, 0x43, 0xB6, 0x75, 0xFF];
+        cluster2.extend_from_slice(&ebml_elem(&[0xE7], &[0x0B, 0xB8]));
+        cluster2.extend_from_slice(&sub2_block);
+
+        let mut segment = vec![0x18, 0x53, 0x80, 0x67, 0xFF];
+        segment.extend_from_slice(&tracks);
+        segment.extend_from_slice(&cluster1);
+        segment.extend_from_slice(&cluster2);
+
+        let data = [ebml, segment].concat();
+        let extracted = extract_from_reader(&mut Cursor::new(data)).expect("parses mkv");
+        assert_eq!(extracted.len(), 1);
+        let parsed = Subtitles::parse(&extracted[0].content).expect("valid vtt");
+        assert_eq!(parsed.cues().len(), 2);
+        assert_eq!(parsed.cues()[0].lines, vec!["Cluster one"]);
+        assert_eq!(parsed.cues()[1].lines, vec!["Cluster two"]);
+    }
+
+    #[test]
+    fn skips_compressed_subtitle_tracks() {
+        let ebml = ebml_elem(&[0x1A, 0x45, 0xDF, 0xA3], &[]);
+        let encoding = ebml_elem(&[0x62, 0x40], &ebml_elem(&[0x50, 0x34], &[]));
+        let encodings = ebml_elem(&[0x6D, 0x80], &encoding);
+        let track_entry = ebml_elem(
+            &[0xAE],
+            &[
+                ebml_elem(&[0xD7], &[3]),
+                ebml_elem(&[0x83], &[0x11]),
+                ebml_elem(&[0x86], b"S_TEXT/UTF8"),
+                encodings,
+            ]
+            .concat(),
+        );
+        let tracks = ebml_elem(&[0x16, 0x54, 0xAE, 0x6B], &track_entry);
+        let mut sub = vec![0x83, 0x00, 0x00, 0x00, 0x78, 0x9C, 0x03, 0x00];
+        sub.push(0x01);
+        let cluster = ebml_elem(
+            &[0x1F, 0x43, 0xB6, 0x75],
+            &[ebml_elem(&[0xE7], &[0x03, 0xE8]), ebml_elem(&[0xA3], &sub)].concat(),
+        );
+        let segment = ebml_elem(&[0x18, 0x53, 0x80, 0x67], &[tracks, cluster].concat());
+        let extracted =
+            extract_from_reader(&mut Cursor::new([ebml, segment].concat())).expect("parses mkv");
+        assert!(extracted.is_empty(), "compressed track must be skipped");
     }
 }
