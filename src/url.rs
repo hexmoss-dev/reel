@@ -12,6 +12,8 @@ use std::{
 use meridian_toolkit::video::{QualityOption, StreamHeaders, StreamOptions};
 use serde::Deserialize;
 
+use crate::tr;
+
 /// Timeout applied to external `yt-dlp` resolution subprocesses.
 pub const YT_DLP_TIMEOUT: Duration = Duration::from_secs(25);
 const MAX_REMOTE_SUBTITLES: usize = 12;
@@ -43,6 +45,24 @@ pub enum UrlError {
     InvalidJson(String),
     #[error("no playable stream found for this URL")]
     NoPlayableStream,
+}
+
+impl UrlError {
+    /// Localized message suitable for display on the error page.
+    pub fn localized(&self) -> String {
+        match self {
+            Self::UnsupportedScheme => tr!("error-url-unsupported-scheme"),
+            Self::MissingHost => tr!("error-url-missing-host"),
+            Self::YtDlpNotInstalled => tr!("error-yt-dlp-not-installed"),
+            Self::YtDlpTimeout(duration) => {
+                tr!("error-yt-dlp-timeout", seconds = duration.as_secs())
+            }
+            Self::Canceled => tr!("error-url-canceled"),
+            Self::YtDlpFailed(error) => tr!("error-yt-dlp-failed", error = error.clone()),
+            Self::InvalidJson(error) => tr!("error-yt-dlp-invalid-json", error = error.clone()),
+            Self::NoPlayableStream => tr!("error-url-no-playable-stream"),
+        }
+    }
 }
 
 /// Remote subtitle track discovered through `yt-dlp`.
@@ -242,7 +262,7 @@ pub fn parse_yt_dlp_json(raw: &str) -> Result<ResolvedStream, UrlError> {
     let title = doc
         .title
         .filter(|value| !value.trim().is_empty())
-        .unwrap_or_else(|| "Stream".to_owned());
+        .unwrap_or_else(|| tr!("fallback-stream-title"));
 
     Ok(ResolvedStream {
         title,
@@ -350,7 +370,9 @@ fn format_quality_label(fmt: &YtDlpFormat, height: u32) -> String {
     if let Some(note) = fmt.format_note.as_deref().filter(|s| !s.is_empty()) {
         return note.to_owned();
     }
-    fmt.format_id.clone().unwrap_or_else(|| "Stream".to_owned())
+    fmt.format_id
+        .clone()
+        .unwrap_or_else(|| tr!("fallback-stream-title"))
 }
 
 fn headers_from_map(raw: Option<&std::collections::BTreeMap<String, String>>) -> StreamHeaders {

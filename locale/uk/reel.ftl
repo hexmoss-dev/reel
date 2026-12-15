@@ -46,6 +46,21 @@ status-resolving-url = Розв'язання посилання…
 status-opening-video = Відкриття відео…
 error-open-title = Не вдалося відкрити відео
 error-playback-title = Помилка відтворення
+error-url-unsupported-scheme = Непідтримуване посилання: очікується http:// або https://
+error-url-missing-host = У посиланні відсутнє ім'я вузла
+error-yt-dlp-not-installed = yt-dlp не встановлено; встановіть yt-dlp для відкриття вебпосилань на відео
+error-yt-dlp-timeout = Перевищено час очікування yt-dlp ({ $seconds } с)
+error-url-canceled = Розв'язання посилання скасовано
+error-yt-dlp-failed = Помилка yt-dlp: { $error }
+error-yt-dlp-invalid-json = Не вдалося розібрати відповідь yt-dlp: { $error }
+error-url-no-playable-stream = Для цього посилання не знайдено відтворюваного потоку
+error-url-worker-stopped = Потік розв'язання посилання зупинився
+error-subtitle-worker-stopped = Потік завантаження субтитрів зупинився
+
+fallback-video-title = Відео
+fallback-stream-title = Потік
+fallback-subtitles-label = Субтитри
+fallback-track-label = Доріжка { $index }
 
 toast-cannot-choose = Не вдалося відкрити вибір файлу: { $error }
 toast-invalid-url = Введіть коректну адресу http:// або https://
@@ -55,9 +70,13 @@ toast-subtitle-failed = Не вдалося завантажити субтит�
 toast-drop-subtitle-no-video = Спочатку відкрийте відео, щоб завантажити субтитри
 toast-recents-cleared = Історію перегляду очищено
 
+shortcut-section-playback = Відтворення
+shortcut-section-window = Вікно та файли
 shortcut-play-pause = Відтворити або призупинити
 shortcut-seek-forward = Перемотати вперед на 5 секунд
 shortcut-seek-backward = Перемотати назад на 5 секунд
+shortcut-jump-forward = Перемотати вперед на 10 секунд
+shortcut-jump-backward = Перемотати назад на 10 секунд
 shortcut-volume-up = Збільшити гучність
 shortcut-volume-down = Зменшити гучність
 shortcut-mute = Вимкнути або ввімкнути звук

@@ -19,6 +19,8 @@ static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 use meridian_desktop::Target as OpenTarget;
 use serde::{Deserialize, Serialize};
 
+use crate::tr;
+
 const STATE_VERSION: u32 = 1;
 const MAX_RECENTS: usize = 24;
 /// Positions earlier than this are treated as the beginning of the video.
@@ -75,8 +77,7 @@ impl MediaSource {
                 .or_else(|| path.file_name())
                 .and_then(|name| name.to_str())
                 .filter(|name| !name.is_empty())
-                .unwrap_or("Video")
-                .to_owned(),
+                .map_or_else(|| tr!("fallback-video-title"), str::to_owned),
             Self::Url { url } => title_from_url(url),
         }
     }

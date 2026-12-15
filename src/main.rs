@@ -489,7 +489,7 @@ impl Reel {
                 self.session = Session::Error {
                     source,
                     title,
-                    message: error.to_string(),
+                    message: error.localized(),
                 };
             }
         }
@@ -515,10 +515,10 @@ impl Reel {
             let result = meridian_loop::off_thread(move || {
                 url::resolve_with_yt_dlp(&url, YT_DLP_TIMEOUT, &cancel)
                     .map(Arc::new)
-                    .map_err(|err| err.to_string())
+                    .map_err(|err| err.localized())
             })
             .await
-            .unwrap_or_else(|_| Err("URL resolution worker stopped".to_owned()));
+            .unwrap_or_else(|_| Err(tr!("error-url-worker-stopped")));
             Message::UrlResolved {
                 generation,
                 source,
@@ -1008,7 +1008,7 @@ impl Reel {
                     .collect()
             })
             .await
-            .unwrap_or_else(|_| vec![Err("subtitle loader worker stopped".to_owned())]);
+            .unwrap_or_else(|_| vec![Err(tr!("error-subtitle-worker-stopped"))]);
             Message::ExternalSubtitlesReady {
                 generation,
                 task_id,
@@ -1020,8 +1020,7 @@ impl Reel {
 
     fn submit_url_dialog(&mut self) {
         let trimmed = self.url_input.trim().to_owned();
-        if url::classify_url(&trimmed).is_err() {
-            self.sender.toast(tr!("toast-invalid-url"));
+        if trimmed.is_empty() || url::classify_url(&trimmed).is_err() {
             return;
         }
         self.url_dialog_open = false;
@@ -1092,25 +1091,35 @@ impl Reel {
                 keys.iter().map(|key| (*key).to_owned()).collect::<Vec<_>>(),
             )
         };
-        vec![ShortcutSection {
-            title: "Reel".to_owned(),
-            shortcuts: vec![
-                pair(tr!("shortcut-play-pause"), &["space", "k"]),
-                pair(tr!("shortcut-seek-forward"), &["Right", "l"]),
-                pair(tr!("shortcut-seek-backward"), &["Left", "j"]),
-                pair(tr!("shortcut-volume-up"), &["Up"]),
-                pair(tr!("shortcut-volume-down"), &["Down"]),
-                pair(tr!("shortcut-mute"), &["m"]),
-                pair(tr!("shortcut-speed-up"), &["bracketright"]),
-                pair(tr!("shortcut-speed-down"), &["bracketleft"]),
-                pair(tr!("shortcut-fullscreen"), &["f", "F11"]),
-                pair(tr!("shortcut-exit-fullscreen"), &["Escape"]),
-                pair(tr!("action-open-file"), &["<Control>o"]),
-                pair(tr!("action-open-url"), &["<Control>l"]),
-                pair(tr!("action-paste"), &["<Control>v"]),
-                pair(tr!("action-load-subtitles"), &["<Control><Shift>s"]),
-            ],
-        }]
+        vec![
+            ShortcutSection {
+                title: tr!("shortcut-section-playback"),
+                shortcuts: vec![
+                    pair(tr!("shortcut-play-pause"), &["space", "k"]),
+                    pair(tr!("shortcut-seek-forward"), &["Right"]),
+                    pair(tr!("shortcut-seek-backward"), &["Left"]),
+                    pair(tr!("shortcut-jump-forward"), &["l"]),
+                    pair(tr!("shortcut-jump-backward"), &["j"]),
+                    pair(tr!("shortcut-volume-up"), &["Up"]),
+                    pair(tr!("shortcut-volume-down"), &["Down"]),
+                    pair(tr!("shortcut-mute"), &["m"]),
+                    pair(tr!("shortcut-speed-up"), &["bracketright"]),
+                    pair(tr!("shortcut-speed-down"), &["bracketleft"]),
+                ],
+            },
+            ShortcutSection {
+                title: tr!("shortcut-section-window"),
+                shortcuts: vec![
+                    pair(tr!("shortcut-fullscreen"), &["f", "F11"]),
+                    pair(tr!("shortcut-exit-fullscreen"), &["Escape"]),
+                    pair(tr!("action-back-to-start"), &["<Alt>Left"]),
+                    pair(tr!("action-open-file"), &["<Control>o"]),
+                    pair(tr!("action-open-url"), &["<Control>l"]),
+                    pair(tr!("action-paste"), &["<Control>v"]),
+                    pair(tr!("action-load-subtitles"), &["<Control><Shift>s"]),
+                ],
+            },
+        ]
     }
 }
 
@@ -1162,6 +1171,7 @@ impl App for Reel {
             if matches!(self.session, Session::Playing(_)) {
                 body = body
                     .shortcut("f", Message::ToggleFullscreen)
+                    .shortcut("<Alt>Left", Message::BackToStart)
                     .shortcut("<Control><Shift>s", Message::ChooseSubtitleFile)
                     .shortcut("k", Message::Video(VideoEvent::TogglePlay))
                     .shortcut(

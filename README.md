@@ -21,12 +21,15 @@ are stripped to plain text.
 
 ## Keyboard shortcuts
 
-- `Space`: Play or pause
+- `Space` / `K`: Play or pause
 - `Left` / `Right`: Seek backward or forward 5 seconds
+- `J` / `L`: Jump backward or forward 10 seconds
 - `Up` / `Down`: Raise or lower volume
 - `M`: Mute or unmute
+- `[` / `]`: Decrease or increase playback speed
 - `F` / `F11` / double-click: Toggle fullscreen
 - `Escape`: Exit fullscreen
+- `Alt+Left`: Back to start
 - `Ctrl+O`: Open video file
 - `Ctrl+L`: Open URL
 - `Ctrl+V`: Paste file or URL from clipboard

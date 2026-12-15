@@ -4,7 +4,9 @@
 
 use std::time::Duration;
 
-use meridian_toolkit::{paint, prelude::*, style, video::video_player};
+use meridian_toolkit::{
+    DIALOG_RADIUS, paint, prelude::*, progress, style, surface::WidgetMaterial, video::video_player,
+};
 
 use crate::{
     ActivePlayback, Message, Reel, Session,
@@ -75,8 +77,10 @@ pub fn build_page(reel: &Reel, cx: &Context) -> Page<Message> {
 
 /// Builds the modal Open URL dialog when open.
 pub fn open_url_dialog(url_input: &str) -> View<Message> {
-    let valid = !url_input.trim().is_empty();
-    let confirm = valid.then_some(Message::SubmitUrlDialog);
+    let trimmed = url_input.trim();
+    let has_input = !trimmed.is_empty();
+    let invalid = has_input && crate::url::classify_url(trimmed).is_err();
+    let confirm = (has_input && !invalid).then_some(Message::SubmitUrlDialog);
     let url_field = entry(url_input)
         .placeholder(tr!("dialog-open-url-placeholder"))
         .accessible_name(tr!("dialog-open-url-field"))
@@ -87,14 +91,21 @@ pub fn open_url_dialog(url_input: &str) -> View<Message> {
         .margin(Insets::x(12.0))
         .key("url-entry");
     let field_pill = overlay![url_field]
-        .min_size(0.0, 36.0)
-        .radius(style::control_radius(36.0))
+        .min_size(0.0, 34.0)
+        .radius(style::control_radius(34.0))
         .clip()
         .background(Paint::Foreground(0.1))
         .focus_within()
         .expand_width();
+    let error_note = invalid.then(|| {
+        label(tr!("toast-invalid-url"))
+            .font(Font::SMALL)
+            .color(paint::ERROR_TEXT)
+            .wrap()
+    });
     let content = col![
         field_pill,
+        ..error_note,
         label(tr!("dialog-open-url-hint"))
             .font(Font::SMALL)
             .opacity(style::DIM)
@@ -118,6 +129,7 @@ fn start_page(reel: &Reel, cx: &Context, layout: LayoutClass) -> Page<Message> {
     };
     let wrapped = wrap_drop_target(inner, reel.chrome.drop_hover, cx);
     Page::new(wrapped)
+        .key("start")
         .action(
             icon_button("document-open-symbolic", tr!("action-open-file"))
                 .on_press(Message::ChooseFile),
@@ -193,7 +205,7 @@ fn recents_start_view(recents: &[RecentItem], layout: LayoutClass) -> View<Messa
             sections.push(
                 row![
                     spotlight_card(hero, layout).expand_width(),
-                    quick_open_card(layout),
+                    quick_open_card(layout, false),
                 ]
                 .spacing(16.0)
                 .align(Align::Fill, Align::Fill)
@@ -202,15 +214,17 @@ fn recents_start_view(recents: &[RecentItem], layout: LayoutClass) -> View<Messa
         }
         (_, Some(hero)) => {
             sections.push(spotlight_card(hero, layout));
-            sections.push(quick_actions_row(layout));
+            sections.push(quick_actions_row(layout, false));
         }
         (_, None) => {
-            sections.push(quick_actions_row(layout));
+            sections.push(quick_actions_row(layout, true));
         }
     }
 
-    sections.push(recents_header(recents.len()));
-    if !rest.is_empty() {
+    if rest.is_empty() {
+        sections.push(spotlight_history_footer(recents.len()));
+    } else {
+        sections.push(recents_header(rest.len()));
         sections.push(recents_collection(rest, layout));
     }
 
@@ -227,11 +241,13 @@ fn recents_start_view(recents: &[RecentItem], layout: LayoutClass) -> View<Messa
     scroll(Axis::Down, body).expand().into()
 }
 
-fn quick_actions_row(layout: LayoutClass) -> View<Message> {
-    let open_file = button(tr!("action-open-file"))
+fn quick_actions_row(layout: LayoutClass, primary_open: bool) -> View<Message> {
+    let mut open_file = button(tr!("action-open-file"))
         .icon("document-open-symbolic")
-        .suggested()
         .on_press(Message::ChooseFile);
+    if primary_open {
+        open_file = open_file.suggested();
+    }
     let open_url = button(tr!("action-open-url"))
         .icon("insert-link-symbolic")
         .on_press(Message::ShowUrlDialog);
@@ -254,23 +270,26 @@ fn quick_actions_row(layout: LayoutClass) -> View<Message> {
     }
 }
 
-fn quick_open_card(layout: LayoutClass) -> View<Message> {
+fn quick_open_card(layout: LayoutClass, primary_open: bool) -> View<Message> {
     let hint = (!layout.short).then(|| {
         label(tr!("quick-open-hint"))
             .font(Font::SMALL)
             .opacity(style::DIM)
             .wrap()
     });
+    let mut open_file = button(tr!("action-open-file"))
+        .icon("document-open-symbolic")
+        .expand_width()
+        .on_press(Message::ChooseFile);
+    if primary_open {
+        open_file = open_file.suggested();
+    }
     let inner = col![
         label(tr!("quick-open-heading"))
             .font(Font::HEADING)
             .align(Align::Start, Align::Center),
         ..hint,
-        button(tr!("action-open-file"))
-            .icon("document-open-symbolic")
-            .suggested()
-            .expand_width()
-            .on_press(Message::ChooseFile),
+        open_file,
         button(tr!("action-open-url"))
             .icon("insert-link-symbolic")
             .expand_width()
@@ -284,8 +303,8 @@ fn quick_open_card(layout: LayoutClass) -> View<Message> {
         .min_size(QUICK_CARD_WIDTH, 0.0)
         .max_width(QUICK_CARD_WIDTH)
         .radius(12.0)
-        .background(Paint::Foreground(0.05))
-        .border(1.0, Paint::Foreground(style::LINE))
+        .background(paint::CARD)
+        .border(1.0, paint::CARD_RIM)
         .into()
 }
 
@@ -350,18 +369,34 @@ fn spotlight_card(item: &RecentItem, layout: LayoutClass) -> View<Message> {
 
     overlay![inner]
         .radius(12.0)
-        .background(Paint::Foreground(0.05))
-        .border(1.0, Paint::Foreground(style::LINE))
+        .background(paint::CARD)
+        .border(1.0, paint::CARD_RIM)
         .into()
 }
 
-fn recents_header(total_count: usize) -> View<Message> {
+fn spotlight_history_footer(total_count: usize) -> View<Message> {
+    row![
+        label(tr!("recent-count", count = total_count))
+            .font(Font::SMALL)
+            .opacity(style::DIM)
+            .align(Align::Start, Align::Center)
+            .expand_width(),
+        button(tr!("action-clear-recents"))
+            .flat()
+            .on_press(Message::ClearRecents),
+    ]
+    .spacing(8.0)
+    .align(Align::Fill, Align::Center)
+    .into()
+}
+
+fn recents_header(item_count: usize) -> View<Message> {
     row![
         col![
             label(tr!("recent-heading"))
                 .font(Font::HEADING)
                 .align(Align::Start, Align::Center),
-            label(tr!("recent-count", count = total_count))
+            label(tr!("recent-count", count = item_count))
                 .font(Font::SMALL)
                 .opacity(style::DIM)
                 .align(Align::Start, Align::Center),
@@ -407,8 +442,9 @@ fn recent_card(item: &RecentItem) -> View<Message> {
     let body = recent_row_inner(item, false);
     overlay![body]
         .radius(12.0)
-        .background(Paint::Foreground(0.05))
-        .border(1.0, Paint::Foreground(style::LINE))
+        .clip()
+        .background(paint::CARD)
+        .border(1.0, paint::CARD_RIM)
         .expand_width()
         .into()
 }
@@ -434,20 +470,30 @@ fn recent_row_inner(item: &RecentItem, compact: bool) -> View<Message> {
         ..progress,
     ]
     .spacing(3.0)
+    .expand_width();
+
+    let open_area = overlay![
+        row![
+            icon(source_icon(&item.source), 20.0).opacity(style::DIM),
+            info_col,
+        ]
+        .spacing(12.0)
+        .align(Align::Fill, Align::Center)
+        .margin(Insets::xy(14.0, 10.0))
+    ]
     .expand_width()
     .on_press(Message::OpenSource(item.source.clone()))
+    .flat_control()
     .cursor(Cursor::Pointer);
 
     row![
-        icon(source_icon(&item.source), 20.0).opacity(style::DIM),
-        info_col,
+        open_area,
         icon_button("list-remove-symbolic", tr!("action-remove-recent"))
             .flat()
+            .margin(Insets::new(0.0, 10.0, 0.0, 4.0))
             .on_press(Message::RemoveRecent(item.source.clone())),
     ]
-    .spacing(12.0)
     .align(Align::Fill, Align::Center)
-    .margin(Insets::xy(14.0, 10.0))
     .into()
 }
 
@@ -456,20 +502,10 @@ fn progress_bar(item: &RecentItem) -> Option<View<Message>> {
         return None;
     }
     let frac = (item.position_ms as f32 / item.duration_ms as f32).clamp(0.02, 1.0);
-    let track = vec![Segment::Move(0.0, 0.5), Segment::Line(1.0, 0.5)];
-    let fill = vec![Segment::Move(0.0, 0.5), Segment::Line(frac, 0.5)];
     Some(
-        overlay![
-            path(track, Trace::Line(3.0, Paint::Foreground(0.14))).expand(),
-            path(fill, Trace::Line(3.0, paint::ACCENT)).expand(),
-        ]
-        .min_size(0.0, 4.0)
-        .max_height(4.0)
-        .radius(2.0)
-        .clip()
-        .expand_width()
-        .hidden_from_access()
-        .into(),
+        progress(paint::ACCENT, frac)
+            .expand_width()
+            .hidden_from_access(),
     )
 }
 
@@ -545,6 +581,7 @@ fn loading_page(reel: &Reel, cx: &Context, title: &str, resolving_url: bool) -> 
     .center();
 
     Page::new(wrap_drop_target(content, reel.chrome.drop_hover, cx))
+        .key("loading")
         .title(title.to_owned())
         .back(Message::BackToStart)
 }
@@ -573,6 +610,7 @@ fn error_page(
         reel.chrome.drop_hover,
         cx,
     ))
+    .key("error")
     .title(title.to_owned())
     .back(Message::BackToStart)
 }
@@ -588,7 +626,7 @@ fn playing_page(
         .state
         .error
         .as_deref()
-        .map(|err| playback_error_overlay(&active.source, err));
+        .map(|err| playback_error_overlay(&active.source, err, layout.short));
     let stage: View<Message> = overlay![
         video_player(&active.player, Message::Video).expand(),
         ..error_card,
@@ -611,27 +649,31 @@ fn playing_page(
         ("view-fullscreen-symbolic", tr!("action-enter-fullscreen"))
     };
 
+    // Leading back button + explicit Alt+Left avoids binding Escape to BackToStart
+    // during windowed playback so Escape remains reserved for exiting fullscreen.
     let mut page = Page::new(wrapped)
+        .key("stage")
         .under_toolbar()
         .background(STAGE_BACKGROUND)
         .toolbar_hidden(chrome_hidden)
         .title(active.title.clone())
-        .back(Message::BackToStart);
+        .leading(
+            icon_button("go-previous-symbolic", tr!("action-back-to-start"))
+                .on_press(Message::BackToStart),
+        );
     if layout.tier != LayoutTier::Compact
         && let Some(sub) = stage_subtitle(active)
     {
         page = page.subtitle(sub);
     }
-    if layout.tier == LayoutTier::Wide {
-        page = page.action(
-            icon_button(
-                "media-view-subtitles-symbolic",
-                tr!("action-load-subtitles"),
-            )
-            .on_press(Message::ChooseSubtitleFile),
-        );
-    }
-    page.action(icon_button(fs_icon, fs_label).on_press(Message::ToggleFullscreen))
+    page.action(
+        icon_button(
+            "media-view-subtitles-symbolic",
+            tr!("action-load-subtitles"),
+        )
+        .on_press(Message::ChooseSubtitleFile),
+    )
+    .action(icon_button(fs_icon, fs_label).on_press(Message::ToggleFullscreen))
 }
 
 fn stage_subtitle(active: &ActivePlayback) -> Option<String> {
@@ -643,9 +685,9 @@ fn stage_subtitle(active: &ActivePlayback) -> Option<String> {
     (!loc.is_empty()).then_some(loc)
 }
 
-fn playback_error_overlay(source: &MediaSource, error: &str) -> View<Message> {
+fn playback_error_overlay(source: &MediaSource, error: &str, short: bool) -> View<Message> {
     let inner = col![
-        icon("dialog-error-symbolic", 32.0)
+        icon("dialog-error-symbolic", if short { 24.0 } else { 32.0 })
             .color(paint::ERROR)
             .align(Align::Center, Align::Center),
         label(tr!("error-playback-title"))
@@ -668,14 +710,13 @@ fn playback_error_overlay(source: &MediaSource, error: &str) -> View<Message> {
         .spacing(10.0)
         .align(Align::Center, Align::Center),
     ]
-    .spacing(10.0)
+    .spacing(if short { 8.0 } else { 10.0 })
     .align(Align::Center, Align::Center)
-    .margin(Insets::all(20.0));
+    .margin(Insets::all(if short { 14.0 } else { 20.0 }));
 
     overlay![inner]
-        .radius(14.0)
-        .background(paint::WINDOW)
-        .border(1.0, Paint::Foreground(style::LINE))
+        .radius(DIALOG_RADIUS)
+        .dialog()
         .center()
         .key("playback-error")
         .into()

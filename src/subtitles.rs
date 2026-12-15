@@ -12,7 +12,7 @@ use std::{
     time::Duration,
 };
 
-use crate::playback::is_subtitle_path;
+use crate::{playback::is_subtitle_path, tr};
 
 const MAX_SUBTITLE_FILE_BYTES: u64 = 8 << 20;
 
@@ -371,8 +371,7 @@ fn filename_label(path: &Path, suffix: Option<&str>) -> String {
     }
     path.file_name()
         .and_then(|name| name.to_str())
-        .unwrap_or("Subtitles")
-        .to_owned()
+        .map_or_else(|| tr!("fallback-subtitles-label"), str::to_owned)
 }
 
 pub(crate) fn format_track_label(
@@ -389,7 +388,7 @@ pub(crate) fn format_track_label(
         }
         (Some(name), _) => name.to_owned(),
         (None, Some(lang)) => lang.to_owned(),
-        (None, None) => format!("Track {}", index + 1),
+        (None, None) => tr!("fallback-track-label", index = index + 1),
     }
 }
 

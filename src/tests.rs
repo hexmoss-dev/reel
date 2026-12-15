@@ -413,8 +413,13 @@ fn open_url_dialog_opens_validates_and_cancels_cleanly() {
     assert!(driver.shows("Open URL"), "{:?}", driver.texts());
 
     driver.type_into("Video or stream URL", "not-a-url");
-    driver.press("Open");
-    // Dialog stays open on invalid URL.
+    assert!(driver.shows("Enter a valid http:// or https:// URL"));
+    // Open button is disabled on invalid URL, and Enter/SubmitUrlDialog keeps the dialog open.
+    assert!(
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| driver.press("Open"))).is_err(),
+        "Open button must be disabled for invalid URL"
+    );
+    driver.send(Message::SubmitUrlDialog);
     assert!(driver.with(|reel| reel.url_dialog_open));
 
     driver.press("Cancel");
@@ -943,5 +948,112 @@ fn stage_pointer_uses_dynamic_toolbar_height_and_start_page_subtitle_drop_warns(
         driver.shows("Open a video before loading subtitles"),
         "{:?}",
         driver.texts()
+    );
+}
+
+#[test]
+fn windowed_escape_keeps_playing_while_alt_left_returns_to_start() {
+    let dir = tempfile::tempdir().unwrap();
+    let video = write_test_mp4(dir.path(), "escape.mp4");
+    let mut driver = new_driver(dir.path());
+    driver.send(Message::OpenSource(MediaSource::File { path: video }));
+    driver.run_until("playing", |d| {
+        d.with(|reel| matches!(reel.session, Session::Playing(_)))
+    });
+
+    driver.shortcut("Escape");
+    assert!(
+        driver.with(|reel| matches!(reel.session, Session::Playing(_))),
+        "windowed Escape must not stop playback and return to Start"
+    );
+
+    driver.shortcut("<Alt>Left");
+    assert!(
+        driver.with(|reel| matches!(reel.session, Session::Start)),
+        "Alt+Left must return to Start"
+    );
+}
+
+#[test]
+fn single_resume_recent_omits_orphaned_recent_heading_and_counts_remaining_rows() {
+    let dir = tempfile::tempdir().unwrap();
+    let state_file = dir.path().join("state.json");
+
+    let hero = MediaSource::File {
+        path: PathBuf::from("/videos/hero.mkv"),
+    };
+    let mut persisted = ReelState::default();
+    persisted.record_open(&hero, "Hero Film");
+    persisted.record_progress(
+        &hero,
+        "Hero Film",
+        Duration::from_secs(90),
+        Duration::from_mins(10),
+        false,
+    );
+    persisted.save(&state_file);
+
+    let driver = new_driver(dir.path());
+    assert!(driver.shows("Continue Watching"), "{:?}", driver.texts());
+    assert!(
+        !driver.shows("Recent"),
+        "single spotlight item must not render an orphaned Recent heading: {:?}",
+        driver.texts()
+    );
+    assert!(driver.shows("1 item"), "{:?}", driver.texts());
+    assert!(driver.shows("Clear Recent"), "{:?}", driver.texts());
+
+    // With spotlight + 2 additional recents, Recent heading shows 2 items matching the 2 rows.
+    let second = MediaSource::File {
+        path: PathBuf::from("/videos/second.mkv"),
+    };
+    let third = MediaSource::File {
+        path: PathBuf::from("/videos/third.mkv"),
+    };
+    let mut three = ReelState::default();
+    three.record_open(&second, "Second");
+    three.record_open(&third, "Third");
+    three.record_open(&hero, "Hero Film");
+    three.record_progress(
+        &hero,
+        "Hero Film",
+        Duration::from_secs(90),
+        Duration::from_mins(10),
+        false,
+    );
+    three.save(&state_file);
+
+    let driver_three = new_driver(dir.path());
+    assert!(driver_three.shows("Recent"), "{:?}", driver_three.texts());
+    assert!(
+        driver_three.shows("2 items"),
+        "Recent count must match rows beneath the heading: {:?}",
+        driver_three.texts()
+    );
+}
+
+#[test]
+fn open_url_dialog_shows_inline_error_on_invalid_url() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut driver = new_driver(dir.path());
+
+    driver.shortcut("<Control>l");
+    driver.type_into("Video or stream URL", "not-a-url");
+    assert!(
+        driver.shows("Enter a valid http:// or https:// URL"),
+        "invalid URL must show inline validation text immediately: {:?}",
+        driver.texts()
+    );
+
+    driver.type_into("Video or stream URL", "https://example.org/clip.mp4");
+    assert!(
+        !driver.shows("Enter a valid http:// or https:// URL"),
+        "valid URL must clear inline validation text: {:?}",
+        driver.texts()
+    );
+    driver.press("Open");
+    assert!(
+        !driver.with(|reel| reel.url_dialog_open),
+        "Open button must be enabled and submit a valid URL"
     );
 }
