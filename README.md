@@ -20,7 +20,7 @@ On Fedora, from [Copr](https://copr.fedorainfracloud.org/coprs/sachesi/meridian/
     sudo dnf copr enable sachesi/meridian
     sudo dnf install reel
 
-Fedora packages and offline crate archives are also attached to each [release](https://github.com/meridian-de/reel/releases).
+Vendored source archives and checksums are attached to each [release](https://github.com/meridian-de/reel/releases).
 
 ## Building
 
