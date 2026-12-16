@@ -28,7 +28,7 @@ use meridian_toolkit::{
 };
 
 use crate::{
-    playback::{is_subtitle_path, mpris_identity},
+    playback::{first_video_in_folder, is_subtitle_path, mpris_identity},
     state::{MIN_RESUME_SECS, MediaSource, ReelState, StateSaver},
     subtitles::LoadedSubtitle,
     url::{RemoteSubtitle, ResolvedStream, UrlKind, YT_DLP_TIMEOUT},
@@ -96,6 +96,12 @@ pub(crate) fn targets_to_messages(targets: &[OpenTarget]) -> Vec<Message> {
 pub enum Message {
     OpenSource(MediaSource),
     HandleDroppedSources(Vec<MediaSource>),
+    DroppedSourcesResolved {
+        generation: u64,
+        video: Option<MediaSource>,
+        subtitles: Vec<PathBuf>,
+        had_empty_folder: bool,
+    },
     DropHover(bool),
     StagePointer(Option<(f32, f32)>),
     ChooseFile,
@@ -211,8 +217,10 @@ pub struct Reel {
     pub(crate) url_dialog_open: bool,
     pub(crate) url_input: String,
     generation: u64,
+    drop_generation: u64,
     next_subtitle_task_id: u64,
     active_task: Option<Task>,
+    drop_resolve_task: Option<Task>,
     yt_dlp_cancel: Option<Arc<AtomicBool>>,
     sidecar_subtitle_task: Option<Task>,
     embedded_subtitle_task: Option<Task>,
@@ -238,8 +246,10 @@ impl Reel {
             url_dialog_open: false,
             url_input: String::new(),
             generation: 0,
+            drop_generation: 0,
             next_subtitle_task_id: 0,
             active_task: None,
+            drop_resolve_task: None,
             yt_dlp_cancel: None,
             sidecar_subtitle_task: None,
             embedded_subtitle_task: None,
@@ -271,8 +281,9 @@ impl Reel {
                 self.open_source(source);
             }
             Message::HandleDroppedSources(sources) => {
+                let had_hover = self.chrome.drop_hover;
                 self.chrome.drop_hover = false;
-                self.handle_sources(sources);
+                return self.handle_sources(sources) || had_hover;
             }
             Message::ChooseFile => {
                 self.open_video_chooser();
@@ -309,6 +320,12 @@ impl Reel {
 
     fn apply_playback(&mut self, message: Message) -> bool {
         match message {
+            Message::DroppedSourcesResolved {
+                generation,
+                video,
+                subtitles,
+                had_empty_folder,
+            } => self.on_dropped_sources_resolved(generation, video, subtitles, had_empty_folder),
             Message::UrlResolved {
                 generation,
                 source,
@@ -378,24 +395,72 @@ impl Reel {
         true
     }
 
-    fn handle_sources(&mut self, sources: Vec<MediaSource>) {
-        let mut video_source = None;
+    fn handle_sources(&mut self, sources: Vec<MediaSource>) -> bool {
+        let mut candidates = Vec::new();
         let mut subtitle_paths = Vec::new();
         for source in sources {
             if let Some(path) = source.as_path()
                 && is_subtitle_path(path)
             {
                 subtitle_paths.push(path.to_path_buf());
-            } else if video_source.is_none() {
-                video_source = Some(source);
+            } else {
+                candidates.push(source);
             }
         }
-        if let Some(source) = video_source {
-            self.open_source(source);
-            self.pending_subtitles = subtitle_paths;
-        } else if !subtitle_paths.is_empty() {
-            self.load_or_queue_subtitles(subtitle_paths);
+        if candidates.is_empty() {
+            if !subtitle_paths.is_empty() {
+                self.load_or_queue_subtitles(subtitle_paths);
+            }
+            return false;
         }
+        if !candidates.iter().any(|source| source.as_path().is_some()) {
+            if let Some(source) = candidates.into_iter().next() {
+                self.open_source(source);
+                self.pending_subtitles = subtitle_paths;
+                return true;
+            }
+            return false;
+        }
+        self.drop_generation = self.drop_generation.wrapping_add(1);
+        let generation = self.drop_generation;
+        self.drop_resolve_task = Some(self.sender.spawn(async move {
+            let (video, had_empty_folder) =
+                meridian_loop::off_thread(move || resolve_dropped_sources(candidates))
+                    .await
+                    .unwrap_or((None, false));
+            Message::DroppedSourcesResolved {
+                generation,
+                video,
+                subtitles: subtitle_paths,
+                had_empty_folder,
+            }
+        }));
+        false
+    }
+
+    fn on_dropped_sources_resolved(
+        &mut self,
+        generation: u64,
+        video: Option<MediaSource>,
+        subtitles: Vec<PathBuf>,
+        had_empty_folder: bool,
+    ) -> bool {
+        if generation != self.drop_generation {
+            return false;
+        }
+        self.drop_resolve_task = None;
+        if let Some(source) = video {
+            self.open_source(source);
+            self.pending_subtitles = subtitles;
+            return true;
+        }
+        if !subtitles.is_empty() {
+            self.load_or_queue_subtitles(subtitles);
+        }
+        if had_empty_folder {
+            self.sender.toast(tr!("toast-folder-no-videos"));
+        }
+        false
     }
 
     fn load_or_queue_subtitles(&mut self, paths: Vec<PathBuf>) {
@@ -910,6 +975,8 @@ impl Reel {
         if let Some(cancel) = self.yt_dlp_cancel.take() {
             cancel.store(true, Ordering::Release);
         }
+        self.drop_generation = self.drop_generation.wrapping_add(1);
+        self.drop_resolve_task = None;
         self.active_task = None;
         self.sidecar_subtitle_task = None;
         self.embedded_subtitle_task = None;
@@ -1041,8 +1108,7 @@ impl Reel {
                 .filter_map(|uri| MediaSource::parse_text(uri))
                 .collect();
             if !sources.is_empty() {
-                self.handle_sources(sources);
-                return true;
+                return self.handle_sources(sources);
             }
         }
         self.sender.read_clipboard_text(Message::ClipboardTextRead);
@@ -1054,8 +1120,7 @@ impl Reel {
             self.sender.toast(tr!("toast-clipboard-empty"));
             return false;
         };
-        self.handle_sources(vec![source]);
-        true
+        self.handle_sources(vec![source])
     }
 
     fn menu(&self) -> Vec<Vec<MenuItem<Message>>> {
@@ -1191,6 +1256,24 @@ impl App for Reel {
         }
         body
     }
+}
+
+fn resolve_dropped_sources(candidates: Vec<MediaSource>) -> (Option<MediaSource>, bool) {
+    let mut had_empty_folder = false;
+    for source in candidates {
+        match source {
+            MediaSource::File { path } if path.is_dir() => {
+                if let Some(video_path) = first_video_in_folder(&path) {
+                    return (Some(MediaSource::File { path: video_path }), false);
+                }
+                had_empty_folder = true;
+            }
+            other => {
+                return (Some(other), false);
+            }
+        }
+    }
+    (None, had_empty_folder)
 }
 
 fn duration_ms(duration: Duration) -> u64 {

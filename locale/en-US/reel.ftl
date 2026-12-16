@@ -67,6 +67,7 @@ toast-clipboard-empty = Clipboard does not contain a video file or URL
 toast-subtitle-loaded = Loaded subtitles: { $label }
 toast-subtitle-failed = Could not load subtitles: { $error }
 toast-drop-subtitle-no-video = Open a video before loading subtitles
+toast-folder-no-videos = No video files found in folder
 toast-recents-cleared = Recent history cleared
 
 shortcut-section-playback = Playback

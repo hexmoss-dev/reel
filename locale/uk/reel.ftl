@@ -68,6 +68,7 @@ toast-clipboard-empty = У буфері обміну немає відеофай
 toast-subtitle-loaded = Субтитри завантажено: { $label }
 toast-subtitle-failed = Не вдалося завантажити субтитри: { $error }
 toast-drop-subtitle-no-video = Спочатку відкрийте відео, щоб завантажити субтитри
+toast-folder-no-videos = У теці не знайдено відеофайлів
 toast-recents-cleared = Історію перегляду очищено
 
 shortcut-section-playback = Відтворення

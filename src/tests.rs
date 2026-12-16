@@ -1098,3 +1098,108 @@ fn open_url_dialog_shows_inline_error_on_invalid_url() {
         "Open button must be enabled and submit a valid URL"
     );
 }
+
+#[test]
+fn dropping_folder_plays_first_video_in_natural_order() {
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path().join("episodes");
+    fs::create_dir(&folder).unwrap();
+    fs::write(folder.join("readme.txt"), b"notes").unwrap();
+    fs::write(folder.join(".hidden.mp4"), b"ignored").unwrap();
+    let _ep10 = write_test_mp4(&folder, "episode10.mp4");
+    let ep2 = write_test_mp4(&folder, "episode2.mp4");
+
+    let mut driver = new_driver(dir.path());
+    driver.send(Message::HandleDroppedSources(vec![MediaSource::File {
+        path: folder,
+    }]));
+    driver.run_until("first video from dropped folder opens", |d| {
+        d.with(|reel| match &reel.session {
+            Session::Playing(active) => active.source == MediaSource::File { path: ep2.clone() },
+            _ => false,
+        })
+    });
+}
+
+#[test]
+fn dropping_folder_with_external_subtitle_attaches_subtitle() {
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path().join("movie_dir");
+    fs::create_dir(&folder).unwrap();
+    let video = write_test_mp4(&folder, "feature.mp4");
+    let external_sub = dir.path().join("dropped.srt");
+    fs::write(
+        &external_sub,
+        "1\n00:00:00,000 --> 00:00:02,000\nDropped subtitle\n",
+    )
+    .unwrap();
+
+    let mut driver = new_driver(dir.path());
+    driver.send(Message::HandleDroppedSources(vec![
+        MediaSource::File { path: folder },
+        MediaSource::File { path: external_sub },
+    ]));
+    driver.run_until("folder video opens with external subtitle attached", |d| {
+        d.with(|reel| match &reel.session {
+            Session::Playing(active) => {
+                active.source
+                    == MediaSource::File {
+                        path: video.clone(),
+                    }
+                    && active
+                        .state
+                        .subtitle_tracks
+                        .iter()
+                        .any(|track| track.label == "dropped.srt")
+            }
+            _ => false,
+        })
+    });
+}
+
+#[test]
+fn dropping_empty_or_non_video_folder_shows_toast_and_preserves_state() {
+    let dir = tempfile::tempdir().unwrap();
+    let empty_folder = dir.path().join("empty");
+    fs::create_dir(&empty_folder).unwrap();
+
+    let non_video_folder = dir.path().join("docs");
+    fs::create_dir(&non_video_folder).unwrap();
+    fs::write(non_video_folder.join("notes.txt"), b"hello").unwrap();
+    fs::write(non_video_folder.join(".secret.mp4"), b"hidden").unwrap();
+
+    let mut driver = new_driver(dir.path());
+    driver.send(Message::HandleDroppedSources(vec![MediaSource::File {
+        path: empty_folder,
+    }]));
+    driver.run_until("empty folder toast shown", |d| {
+        d.shows("No video files found in folder")
+    });
+    assert!(driver.with(|reel| matches!(reel.session, Session::Start)));
+    assert!(driver.with(|reel| reel.state.recents.is_empty()));
+
+    let video = write_test_mp4(dir.path(), "current.mp4");
+    driver.send(Message::OpenSource(MediaSource::File {
+        path: video.clone(),
+    }));
+    driver.run_until("current video playing", |d| {
+        d.with(|reel| matches!(reel.session, Session::Playing(_)))
+    });
+    assert_eq!(driver.with(|reel| reel.state.recents.len()), 1);
+
+    driver.send(Message::HandleDroppedSources(vec![MediaSource::File {
+        path: non_video_folder,
+    }]));
+    driver.run_until("non-video folder toast shown", |d| {
+        d.shows("No video files found in folder")
+    });
+    assert!(driver.with(|reel| match &reel.session {
+        Session::Playing(active) =>
+            active.source
+                == MediaSource::File {
+                    path: video.clone()
+                },
+        _ => false,
+    }));
+    assert_eq!(driver.with(|reel| reel.state.recents.len()), 1);
+}
