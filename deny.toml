@@ -25,8 +25,6 @@ allow = [
 [bans]
 multiple-versions = "allow"
 wildcards = "deny"
-# Local path dependencies into the Meridian workspace during 0.3.0 development.
-allow-wildcard-paths = true
 
 [sources]
 unknown-registry = "deny"
