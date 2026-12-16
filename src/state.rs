@@ -560,7 +560,7 @@ mod tests {
         assert!(updated.remove_recent(&url_src));
         assert_eq!(updated.recents.len(), 1);
         updated.clear_recents();
-        assert!(updated.recents.is_empty());
+        assert_eq!(updated.recents, Vec::new());
     }
 
     #[test]
