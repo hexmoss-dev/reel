@@ -1,61 +1,42 @@
 # Reel
 
-The video player of the Meridian desktop, written in Rust on `meridian-toolkit`
-and `meridian-media`.
+The video player of the Meridian desktop, written in Rust on `meridian-toolkit` and `meridian-media`.
 
-Reel opens local video files, direct HTTP(S) and HLS (`.m3u8`) streams, and web
-video links from the start page, the command line, drag-and-drop, or clipboard
-paste (`Ctrl+V`). Web page URLs are resolved through `yt-dlp` off the main
-thread when installed. Video playback decodes H.264, H.265 (including 10-bit),
-and AV1 on the GPU with software fallback, plays audio through PipeWire,
-inhibits sleep while playing, and publishes session controls over MPRIS2.
+## What it does
 
-The start page lists recent files and URLs with saved resume timestamps under
-`$XDG_STATE_HOME/io.github.meridian_de.reel/state.json`. Reopening a file or
-URL resumes from the last watched position and resets once playback finishes
-near the end. Transport controls auto-hide while watching, and audio tracks,
-subtitle tracks (sidecar `.srt`/`.vtt`/`.ass`, embedded Matroska/MP4 text
-tracks, external subtitle files, and remote captions), and playback speed
-(`0.5x` through `2.0x`) can be switched during playback. ASS formatting tags
-are stripped to plain text.
+- Plays H.264, H.265 (including 10-bit), and AV1 in MP4, Matroska, WebM, and HLS streams on the GPU with software fallback and PipeWire audio.
+- Opens local video files, folders, direct HTTP(S)/HLS streams, and web video URLs (resolved off the main thread through `yt-dlp` when installed) from the start page, command line, drag-and-drop, or clipboard paste (`Ctrl+V`).
+- Keeps recent files and URLs with saved resume timestamps on the start page and resets progress once playback finishes.
+- Loads sidecar `.srt`, `.vtt`, `.ass`, and `.ssa` subtitles, embedded Matroska and MP4 text tracks, external subtitle files, and remote captions, rendering ASS formatting as plain text.
+- Provides auto-hiding controls, fullscreen playback, audio and subtitle track switching, playback speed presets (`0.5x` through `2.0x`), sleep inhibition while playing, and MPRIS2 controls.
 
-## Keyboard shortcuts
+> [!NOTE]
+> Reel runs natively on Wayland and requires PipeWire and a Vulkan loader. Installing `libdav1d` and `libde265` adds software AV1 and H.265 fallbacks, and installing `yt-dlp` enables web video URL resolution.
 
-- `Space` / `K`: Play or pause
-- `Left` / `Right`: Seek backward or forward 5 seconds
-- `J` / `L`: Jump backward or forward 10 seconds
-- `Up` / `Down`: Raise or lower volume
-- `M`: Mute or unmute
-- `[` / `]`: Decrease or increase playback speed
-- `F` / `F11` / double-click: Toggle fullscreen
-- `Escape`: Exit fullscreen
-- `Alt+Left`: Back to start
-- `Ctrl+O`: Open video file
-- `Ctrl+L`: Open URL
-- `Ctrl+V`: Paste file or URL from clipboard
-- `Ctrl+Shift+S`: Load subtitle file
+## Packages
 
-## Installing
-
-On Fedora, install from the `sachesi/meridian` Copr repository:
+On Fedora, from [Copr](https://copr.fedorainfracloud.org/coprs/sachesi/meridian/):
 
     sudo dnf copr enable sachesi/meridian
     sudo dnf install reel
 
-## Building from source
+Fedora packages and offline crate archives are also attached to each [release](https://github.com/meridian-de/reel/releases).
+
+## Building
 
     just build
     sudo just install                   # prefix /usr/local
     just prefix=$HOME/.local build install
     just set-default                    # once, per user
 
-Building requires Rust 1.92 or newer, `just`, `gcc`, `clang-devel`, `cmake`,
-and development headers for `fontconfig`, `wayland-client`, `xkbcommon`,
-`libpipewire-0.3`, `libspa-0.2`, and `opus`. Running requires a Wayland
-session, PipeWire, and a Vulkan loader. Installing `libdav1d` and `libde265`
-adds software AV1 and H.265 fallbacks, and installing `yt-dlp` enables web
-video URL resolution.
+Building requires Rust 1.92 or newer, `just`, `gcc`, `clang-devel`, `cmake`, and development packages for `fontconfig`, `wayland-client`, `xkbcommon`, `libpipewire-0.3`, `libspa-0.2`, and `opus`. [docs/installing.md](docs/installing.md) covers dependencies, staging with `DESTDIR`, and removal.
+
+## Documentation
+
+- [Installing](docs/installing.md)
+- [Using Reel](docs/usage.md)
+- [Contributing](CONTRIBUTING.md)
 
 The interface is available in English and Ukrainian.
 
-Licensed under GPL-3.0-or-later.
+Reel is free software under the GNU General Public License, version 3 or later; see [LICENSE](LICENSE).
