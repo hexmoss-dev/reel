@@ -1,7 +1,9 @@
 %global app_id io.github.meridian_de.reel
+# Line-table debuginfo preserves -debuginfo/-debugsource packages with half the link memory.
+%global rustflags_debuginfo 1
 
 Name:           reel
-# The release workflow sets Version to the tag it builds.
+# The release workflow and Copr set Version to the tag they build.
 Version:        0.1.0
 Release:        1%{?dist}
 Summary:        Watch videos
@@ -58,10 +60,6 @@ sleep while playing, and publishes playback controls over MPRIS2.
 find vendor -type f \( -name '*.rs' -o -name '*.c' -o -name '*.h' \) -perm /111 -exec chmod -x {} +
 
 %build
-# Limit concurrent thin-LTO debuginfo=2 rustc links to fit builder memory.
-# Export RPM_BUILD_NCPUS explicitly because RPM 6 expands %%{_smp_mflags} to it.
-%constrain_build -m 8192
-export RPM_BUILD_NCPUS="%{_smp_build_ncpus}"
 %{cargo_build}
 
 %cargo_license_summary
