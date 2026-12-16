@@ -48,8 +48,8 @@
   <releases>
     <release version="0.1.0" date="2026-12-13">
       <description>
-        <p>First standalone release of Reel for the Meridian desktop on meridian-toolkit 0.3.0 with GPU-accelerated video playback, HTTP and HLS streaming, yt-dlp link resolution, embedded and sidecar subtitles, audio and subtitle track switching, playback speed controls, resume history, MPRIS2 integration, sleep inhibition, and English and Ukrainian localization.</p>
-        <p xml:lang="uk">Перший окремий випуск Reel для робочого столу Meridian на базі meridian-toolkit 0.3.0 з апаратним відтворенням відео, потоками HTTP і HLS, підтримкою yt-dlp, вбудованими й зовнішніми субтитрами, перемиканням доріжок і швидкості, історією продовження перегляду, MPRIS2, блокуванням сну та англійською й українською локалізацією.</p>
+        <p>First standalone release of Reel for the Meridian desktop with GPU-accelerated video playback, HTTP and HLS streaming, yt-dlp link resolution, embedded and sidecar subtitles, audio and subtitle track switching, playback speed controls, resume history, MPRIS2 integration, sleep inhibition, and English and Ukrainian localization.</p>
+        <p xml:lang="uk">Перший окремий випуск Reel для робочого столу Meridian з апаратним відтворенням відео, потоками HTTP і HLS, підтримкою yt-dlp, вбудованими й зовнішніми субтитрами, перемиканням доріжок і швидкості, історією продовження перегляду, MPRIS2, блокуванням сну та англійською й українською локалізацією.</p>
       </description>
     </release>
   </releases>

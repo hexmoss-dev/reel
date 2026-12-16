@@ -110,4 +110,4 @@ test -x %{buildroot}%{_bindir}/reel
 %changelog
 * Sun Dec 13 2026 sachesi <xsachesi@pm.me> - 0.1.0-1
 - Initial standalone Fedora package for Reel under io.github.meridian_de.reel
-- Build with cargo-rpm-macros against Meridian 0.3.0 crates and Fluent catalogs
+- Build with cargo-rpm-macros against Meridian crates and Fluent catalogs
