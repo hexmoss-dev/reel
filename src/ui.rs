@@ -21,6 +21,7 @@ const SHORT_MAX_HEIGHT: f32 = 420.0;
 const MEDIUM_MAX_WIDTH: f32 = 680.0;
 const WIDE_MAX_WIDTH: f32 = 980.0;
 const QUICK_CARD_WIDTH: f32 = 250.0;
+const EMPTY_ACTIONS_WIDTH: f32 = 260.0;
 const DROP_HALO_INSET: f32 = 8.0;
 const DROP_HALO_SQUARE_RADIUS: f32 = 10.0;
 const STAGE_BACKGROUND: [f32; 4] = [0.0, 0.0, 0.0, 1.0];
@@ -151,8 +152,8 @@ fn empty_start_view(layout: LayoutClass) -> View<Message> {
     let actions: View<Message> = if layout.tier == LayoutTier::Compact {
         col![open_file.expand_width(), open_url.expand_width()]
             .spacing(8.0)
-            .align(Align::Center, Align::Center)
-            .max_width(260.0)
+            .clamp(EMPTY_ACTIONS_WIDTH, EMPTY_ACTIONS_WIDTH)
+            .align(Align::Fill, Align::Center)
             .into()
     } else {
         row![open_file, open_url]
@@ -182,9 +183,8 @@ fn empty_start_view(layout: LayoutClass) -> View<Message> {
         actions,
     ]
     .spacing(if layout.short { 10.0 } else { 14.0 })
-    .align(Align::Center, Align::Center)
-    .margin(Insets::xy(20.0, if layout.short { 16.0 } else { 28.0 }))
-    .center();
+    .align(Align::Fill, Align::Center)
+    .margin(Insets::xy(20.0, if layout.short { 16.0 } else { 28.0 }));
 
     scroll(Axis::Down, body).expand().into()
 }

@@ -358,6 +358,55 @@ fn start_page_shows_empty_actions_when_no_recents() {
     assert!(driver.shows("Open URL…"));
 }
 
+fn hits_open_url(driver: &mut AppDriver<Reel>, x: f32, y: f32) -> bool {
+    driver.click_at(x, y);
+    if driver.with(|reel| reel.url_dialog_open) {
+        driver.send(Message::CloseUrlDialog);
+        true
+    } else {
+        false
+    }
+}
+
+fn bisect_open_url_edge(
+    driver: &mut AppDriver<Reel>,
+    y: f32,
+    mut inside: i32,
+    mut outside: i32,
+) -> f32 {
+    if hits_open_url(driver, outside as f32, y) {
+        return outside as f32;
+    }
+    while inside.abs_diff(outside) > 1 {
+        let mid = i32::midpoint(inside, outside);
+        if hits_open_url(driver, mid as f32, y) {
+            inside = mid;
+        } else {
+            outside = mid;
+        }
+    }
+    inside as f32
+}
+
+fn empty_start_open_url_x_span(
+    driver: &mut AppDriver<Reel>,
+    width: f32,
+    height: f32,
+) -> (f32, f32) {
+    let mid_x = (width / 2.0) as i32;
+    let y = (60..height as i32)
+        .step_by(12)
+        .rev()
+        .find(|&y| hits_open_url(driver, mid_x as f32, y as f32))
+        .unwrap_or_else(|| {
+            panic!("Open URL button should span horizontal center of {width}x{height} window")
+        }) as f32;
+
+    let left = bisect_open_url_edge(driver, y, mid_x, 0);
+    let right = bisect_open_url_edge(driver, y, mid_x, width as i32);
+    (left, right)
+}
+
 #[test]
 fn narrow_empty_start_centers_stacked_actions() {
     let dir = tempfile::tempdir().unwrap();
@@ -370,33 +419,55 @@ fn narrow_empty_start_centers_stacked_actions() {
         crate::ui::LayoutTier::Compact
     );
 
-    let mut hit_y = None;
-    for y in (120..460).step_by(8) {
-        driver.click_at(210.0, y as f32);
-        if driver.shows("Open URL") {
-            hit_y = Some(y as f32);
-            driver.send(Message::CloseUrlDialog);
-            break;
-        }
-    }
-    let y = hit_y.expect("Open URL button should span the horizontal center of a 420px window");
-
-    let mut min_x = None;
-    let mut max_x = None;
-    for x in (0..=420).step_by(4) {
-        driver.click_at(x as f32, y);
-        if driver.shows("Open URL") {
-            min_x.get_or_insert(x as f32);
-            max_x = Some(x as f32);
-            driver.send(Message::CloseUrlDialog);
-        }
-    }
-    let (left, right) = (min_x.unwrap(), max_x.unwrap());
+    let (left, right) = empty_start_open_url_x_span(&mut driver, 420.0, 480.0);
     let center = f32::midpoint(left, right);
     assert!(
         (center - 210.0).abs() <= 8.0,
         "expected stacked empty-state actions centered near x=210, got [{left}, {right}] (center={center})"
     );
+}
+
+#[test]
+fn compact_empty_start_actions_fill_clamped_width_and_fit_narrow_viewports() {
+    use crate::ui::{LayoutClass, LayoutTier};
+
+    let dir = tempfile::tempdir().expect("tempdir");
+
+    for (width, height, short, expected_width) in [
+        (420.0, 480.0, false, 260.0),
+        (480.0, 360.0, true, 260.0),
+        (530.0, 500.0, false, 260.0),
+        (280.0, 360.0, true, 240.0),
+    ] {
+        let state_file = dir.path().join(format!("state-{width}x{height}.json"));
+        let mut driver = AppDriver::with_size(width, height, move |sender| {
+            Reel::new(sender, state_file, false)
+        });
+        assert_eq!(
+            driver.with(Reel::layout),
+            LayoutClass {
+                tier: LayoutTier::Compact,
+                short,
+            }
+        );
+
+        let (left, right) = empty_start_open_url_x_span(&mut driver, width, height);
+        let span = right - left;
+        let center = f32::midpoint(left, right);
+        assert!(
+            left >= 18.0 && right <= width - 18.0,
+            "at {width}x{height} button must stay inside viewport margins, got [{left}, {right}]"
+        );
+        assert!(
+            (span - expected_width).abs() <= 4.0,
+            "at {width}x{height} expected stacked action width ~{expected_width} px, got {span} ([{left}, {right}])"
+        );
+        assert!(
+            (center - width / 2.0).abs() <= 4.0,
+            "at {width}x{height} expected centered stacked actions near x={}, got [{left}, {right}] (center={center})",
+            width / 2.0
+        );
+    }
 }
 
 #[test]
