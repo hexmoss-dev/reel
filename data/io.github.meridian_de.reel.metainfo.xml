@@ -63,6 +63,14 @@
     </screenshot>
   </screenshots>
   <releases>
+    <release version="0.2.0" date="2026-12-17">
+      <description>
+        <p>Web links resolved through yt-dlp pair separate high-resolution video and audio streams when no single muxed stream matches, while skipping unplayable DASH manifests and audio-only HLS playlists.</p>
+        <p xml:lang="uk">Вебпосилання, розв'язані через yt-dlp, поєднують окремі потоки відео високої роздільності й аудіо, коли немає єдиного змішаного потоку, та пропускають невідтворювані маніфести DASH і списки HLS лише з аудіо.</p>
+        <p>Local files, direct URLs, and desktop file associations cover additional video containers including AVI, MPEG-TS, FLV, OGV, 3GP, WMV, and MPEG alongside VP8 and VP9 decoding on Meridian 0.6.0.</p>
+        <p xml:lang="uk">Локальні файли, прямі URL та системні асоціації файлів охоплюють додаткові відеоконтейнери, зокрема AVI, MPEG-TS, FLV, OGV, 3GP, WMV і MPEG, разом із декодуванням VP8 та VP9 на базі Meridian 0.6.0.</p>
+      </description>
+    </release>
     <release version="0.1.1" date="2026-12-17">
       <description>
         <p>The stacked Open File and Open URL buttons on the empty start page fill their full column width in compact and short windows while staying inside the window margins on narrower screens.</p>
