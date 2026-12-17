@@ -7,7 +7,7 @@
 
 Name:           reel
 # The release workflow and Copr set Version to the tag they build.
-Version:        0.1.1
+Version:        0.2.0
 Release:        1%{?dist}
 Summary:        Watch videos
 
@@ -141,6 +141,9 @@ test -x %{buildroot}%{_bindir}/reel
 %{_datadir}/icons/hicolor/symbolic/apps/%{app_id}-symbolic.svg
 
 %changelog
+* Thu Dec 17 2026 sachesi <xsachesi@pm.me> - 0.2.0-1
+- Release 0.2.0 with split yt-dlp stream pairing, broader video container support, and Meridian 0.6.0 crates
+
 * Thu Dec 17 2026 sachesi <xsachesi@pm.me> - 0.1.1-1
 - Release 0.1.1 with compact empty-state action buttons filling their column width
 
