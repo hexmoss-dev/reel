@@ -63,6 +63,12 @@
     </screenshot>
   </screenshots>
   <releases>
+    <release version="0.1.1" date="2026-12-17">
+      <description>
+        <p>The stacked Open File and Open URL buttons on the empty start page fill their full column width in compact and short windows while staying inside the window margins on narrower screens.</p>
+        <p xml:lang="uk">Кнопки «Відкрити файл» і «Відкрити URL» на порожній стартовій сторінці у вузьких та невисоких вікнах заповнюють повну ширину своєї колонки, залишаючись у межах відступів на ще вужчих екранах.</p>
+      </description>
+    </release>
     <release version="0.1.0" date="2026-12-17">
       <description>
         <p>First standalone release of Reel for the Meridian desktop with GPU-accelerated video playback, HTTP and HLS streaming, yt-dlp link resolution, embedded and sidecar subtitles, audio and subtitle track switching, playback speed controls, resume history, MPRIS2 integration, sleep inhibition, and English and Ukrainian localization.</p>
