@@ -1,3 +1,6 @@
+# Link against Fedora's shared libopus by dropping opusic-sys's bundled default.
+%bcond system_opus 1
+
 %global app_id io.github.meridian_de.reel
 # Line-table debuginfo preserves -debuginfo/-debugsource packages with half the link memory.
 %global rustflags_debuginfo 1
@@ -10,7 +13,7 @@ Summary:        Watch videos
 
 # Own crate: GPL-3.0-or-later.
 # Statically linked dependency breakdown is installed in LICENSE.dependencies.
-License:        (0BSD OR Apache-2.0 OR MIT) AND Apache-2.0 AND (Apache-2.0 OR Apache-2.0 WITH LLVM-exception OR MIT) AND (Apache-2.0 OR GPL-2.0-only) AND (Apache-2.0 OR MIT) AND (Apache-2.0 OR MIT OR Zlib) AND BSD-2-Clause AND BSD-3-Clause AND GPL-3.0-or-later AND ISC AND MIT AND (MIT OR Unlicense) AND MPL-2.0 AND Unicode-3.0 AND Zlib
+License:        (0BSD OR Apache-2.0 OR MIT) AND Apache-2.0 AND (Apache-2.0 OR Apache-2.0 WITH LLVM-exception OR MIT) AND (Apache-2.0 OR GPL-2.0-only) AND (Apache-2.0 OR ISC OR MIT) AND (Apache-2.0 OR MIT) AND (Apache-2.0 OR MIT OR Zlib) AND BSD-2-Clause AND BSD-3-Clause AND GPL-3.0-or-later AND ISC AND MIT AND (MIT OR Unlicense) AND MPL-2.0 AND Unicode-3.0 AND Zlib
 URL:            https://github.com/meridian-de/reel
 Source0:        %{url}/archive/refs/tags/v%{version}.tar.gz#/%{name}-%{version}.tar.gz
 # Offline vendored crate sources produced for each tagged release.
@@ -22,16 +25,20 @@ ExclusiveArch:  x86_64 aarch64 riscv64
 BuildRequires:  appstream
 BuildRequires:  cargo-rpm-macros >= 24
 BuildRequires:  clang-devel
-BuildRequires:  cmake
 BuildRequires:  desktop-file-utils
 BuildRequires:  gcc
 BuildRequires:  rust >= 1.92
 BuildRequires:  pkgconfig(fontconfig)
 BuildRequires:  pkgconfig(libpipewire-0.3)
 BuildRequires:  pkgconfig(libspa-0.2)
-BuildRequires:  pkgconfig(opus)
 BuildRequires:  pkgconfig(wayland-client)
 BuildRequires:  pkgconfig(xkbcommon)
+%if %{with system_opus}
+BuildRequires:  pkgconfig(opus) >= 1.5.0
+BuildRequires:  python3
+%else
+BuildRequires:  cmake
+%endif
 
 # Reel runs in a meridian session with Vulkan rendering and optional software
 # video decoders plus yt-dlp for web video URLs.
@@ -58,6 +65,32 @@ sleep while playing, and publishes playback controls over MPRIS2.
 # Upstream crates occasionally ship executable source files whose #![...]
 # attributes trip brp-mangle-shebangs when copied into debugsource.
 find vendor -type f \( -name '*.rs' -o -name '*.c' -o -name '*.h' \) -perm /111 -exec chmod -x {} +
+%if %{with system_opus}
+# opus 0.4 enables opusic-sys's bundled default unconditionally; drop it and
+# remove the bundled C tree so pkg-config resolves Fedora's shared libopus.
+python3 - <<'PY'
+import glob, hashlib, json, pathlib, shutil
+manifests = sorted(glob.glob("vendor/opusic-sys*/Cargo.toml"))
+if not manifests:
+    raise SystemExit("no vendored opusic-sys crate found")
+for manifest_str in manifests:
+    manifest = pathlib.Path(manifest_str)
+    original = manifest.read_text(encoding="utf-8")
+    updated = original.replace('default = ["bundled"]', "default = []", 1)
+    if updated == original:
+        raise SystemExit(f"expected bundled default feature in {manifest}")
+    manifest.write_text(updated, encoding="utf-8")
+    bundled_dir = manifest.parent / "opus"
+    if bundled_dir.is_dir():
+        shutil.rmtree(bundled_dir)
+    checksum_path = manifest.parent / ".cargo-checksum.json"
+    checksum = json.loads(checksum_path.read_text(encoding="utf-8"))
+    files = {k: v for k, v in checksum["files"].items() if not k.startswith("opus/")}
+    files["Cargo.toml"] = hashlib.sha256(updated.encode("utf-8")).hexdigest()
+    checksum["files"] = files
+    checksum_path.write_text(json.dumps(checksum, separators=(",", ":")), encoding="utf-8")
+PY
+%endif
 
 %build
 %{cargo_build}
@@ -108,6 +141,6 @@ test -x %{buildroot}%{_bindir}/reel
 %{_datadir}/icons/hicolor/symbolic/apps/%{app_id}-symbolic.svg
 
 %changelog
-* Sun Dec 13 2026 sachesi <xsachesi@pm.me> - 0.1.0-1
+* Thu Dec 17 2026 sachesi <xsachesi@pm.me> - 0.1.0-1
 - Initial standalone Fedora package for Reel under io.github.meridian_de.reel
 - Build with cargo-rpm-macros against Meridian crates and Fluent catalogs
