@@ -45,6 +45,23 @@
     <control>keyboard</control>
     <control>touch</control>
   </supports>
+  <screenshots>
+    <screenshot type="default">
+      <image>https://raw.githubusercontent.com/meridian-de/reel/v0.1.0/data/screenshots/playback.png</image>
+      <caption>Play local videos and streams with subtitles and auto-hiding controls</caption>
+      <caption xml:lang="uk">Відтворення локальних відео та потоків із субтитрами й приховуваною панеллю керування</caption>
+    </screenshot>
+    <screenshot>
+      <image>https://raw.githubusercontent.com/meridian-de/reel/v0.1.0/data/screenshots/start-page.png</image>
+      <caption>Resume recent videos from the start page with saved progress</caption>
+      <caption xml:lang="uk">Продовження перегляду нещодавніх відео зі стартової сторінки</caption>
+    </screenshot>
+    <screenshot>
+      <image>https://raw.githubusercontent.com/meridian-de/reel/v0.1.0/data/screenshots/open-url.png</image>
+      <caption>Open direct video URLs, HLS streams, and web links from the URL dialog</caption>
+      <caption xml:lang="uk">Відкриття прямих посилань на відео, потоків HLS та вебадрес із діалогу</caption>
+    </screenshot>
+  </screenshots>
   <releases>
     <release version="0.1.0" date="2026-12-17">
       <description>

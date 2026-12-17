@@ -2,6 +2,8 @@
 
 The video player of the Meridian desktop, written in Rust on `meridian-toolkit` and `meridian-media`.
 
+![Reel playing a 720p video with subtitles and playback controls](data/screenshots/playback.png)
+
 ## What it does
 
 - Plays H.264, H.265 (including 10-bit), and AV1 in MP4, Matroska, WebM, and HLS streams on the GPU with software fallback and PipeWire audio.
