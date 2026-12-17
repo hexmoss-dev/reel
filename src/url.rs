@@ -1,7 +1,7 @@
 //! URL classification and asynchronous `yt-dlp` stream resolution.
 
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     io::{self, Read},
     process::{Command, Stdio},
     sync::atomic::{AtomicBool, Ordering},
@@ -12,12 +12,14 @@ use std::{
 use meridian_toolkit::video::{QualityOption, StreamHeaders, StreamOptions};
 use serde::Deserialize;
 
-use crate::tr;
+use crate::{playback::VIDEO_EXTENSIONS, tr};
 
 /// Timeout applied to external `yt-dlp` resolution subprocesses.
 pub const YT_DLP_TIMEOUT: Duration = Duration::from_secs(25);
 const MAX_REMOTE_SUBTITLES: usize = 12;
-const DIRECT_EXTENSIONS: &[&str] = &["mp4", "m4v", "mkv", "webm", "mov", "m3u8", "m3u", "ts"];
+const MAX_CUSTOM_HEADERS: usize = 32;
+const HIGH_QUALITY_AUDIO_BPS: u64 = 96_000;
+const YT_DLP_FORMAT_SELECTOR: &str = "bestvideo[protocol^=http][protocol!=http_dash_segments]+bestaudio[protocol^=http][protocol!=http_dash_segments]/best[ext=mp4]/best[protocol*=m3u8]/best";
 
 /// How an HTTP(S) URL should be opened.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -78,6 +80,7 @@ pub struct RemoteSubtitle {
 pub struct ResolvedStream {
     pub title: String,
     pub stream_url: String,
+    pub audio_url: Option<String>,
     pub headers: StreamHeaders,
     pub qualities: Vec<QualityOption>,
     pub initial_quality: usize,
@@ -85,12 +88,16 @@ pub struct ResolvedStream {
 }
 
 impl ResolvedStream {
-    /// Builds [`StreamOptions`] carrying headers, title, qualities, and resume offset.
+    /// Builds [`StreamOptions`] carrying headers, title, companion audio URL,
+    /// qualities, and resume offset.
     pub fn to_stream_options(&self, resume_at: Duration) -> StreamOptions {
         let mut options = StreamOptions::new()
             .title(self.title.clone())
             .start_at(resume_at);
         options.headers = self.headers.clone();
+        if let Some(audio_url) = &self.audio_url {
+            options = options.audio_url(audio_url.clone());
+        }
         if self.qualities.len() > 1 {
             options = options.qualities(self.qualities.clone(), self.initial_quality);
         }
@@ -129,7 +136,7 @@ pub fn classify_url(raw: &str) -> Result<UrlKind, UrlError> {
         .next()
         .and_then(|segment| segment.rsplit_once('.'))
         .is_some_and(|(_, ext)| {
-            DIRECT_EXTENSIONS
+            VIDEO_EXTENSIONS
                 .iter()
                 .any(|known| ext.eq_ignore_ascii_case(known))
         });
@@ -161,7 +168,7 @@ pub fn resolve_with_yt_dlp(
             "--dump-single-json",
             "--no-warnings",
             "-f",
-            "best[ext=mp4]/best[protocol*=m3u8]/best",
+            YT_DLP_FORMAT_SELECTOR,
             "--",
             url,
         ])
@@ -251,13 +258,13 @@ fn first_error_line(stderr: &[u8]) -> Option<String> {
 ///
 /// # Errors
 /// Returns [`UrlError::InvalidJson`] or [`UrlError::NoPlayableStream`] when
-/// the payload is malformed or contains no supported muxed or HLS stream.
+/// the payload is malformed or contains no supported muxed, HLS, or paired
+/// split stream.
 pub fn parse_yt_dlp_json(raw: &str) -> Result<ResolvedStream, UrlError> {
     let doc: YtDlpDoc =
         serde_json::from_str(raw).map_err(|err| UrlError::InvalidJson(err.to_string()))?;
     let qualities = collect_compatible_qualities(&doc.formats);
-    let (stream_url, headers, qualities, initial_quality) =
-        select_stream(&doc, qualities).ok_or(UrlError::NoPlayableStream)?;
+    let selected = select_stream(&doc, qualities).ok_or(UrlError::NoPlayableStream)?;
     let subtitles = collect_remote_subtitles(&doc.subtitles);
     let title = doc
         .title
@@ -266,101 +273,472 @@ pub fn parse_yt_dlp_json(raw: &str) -> Result<ResolvedStream, UrlError> {
 
     Ok(ResolvedStream {
         title,
-        stream_url,
-        headers,
-        qualities,
-        initial_quality,
+        stream_url: selected.stream_url,
+        audio_url: selected.audio_url,
+        headers: selected.headers,
+        qualities: selected.qualities,
+        initial_quality: selected.initial_quality,
         subtitles,
     })
 }
 
-fn select_stream(
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum StreamKind {
+    Split = 0,
+    Hls = 1,
+    Muxed = 2,
+}
+
+struct QualityCandidate {
+    height: u32,
+    bitrate: u64,
+    kind: StreamKind,
+    codec_rank: u8,
+    fps_milli: u32,
+    option: QualityOption,
+}
+
+struct SelectedStream {
+    stream_url: String,
+    audio_url: Option<String>,
+    headers: StreamHeaders,
+    qualities: Vec<QualityOption>,
+    initial_quality: usize,
+}
+
+fn select_stream(doc: &YtDlpDoc, qualities: Vec<QualityOption>) -> Option<SelectedStream> {
+    if let Some(url) = doc
+        .url
+        .as_deref()
+        .filter(|u| is_http(u) && is_playable_top_level_url(doc, u))
+    {
+        return Some(select_direct_url(doc, url, qualities));
+    }
+    let requested_pair = extract_requested_pair(doc);
+    if !qualities.is_empty() {
+        return Some(select_from_qualities(doc, qualities, requested_pair));
+    }
+    let (req_video, req_audio) = requested_pair?;
+    let stream_url = req_video.url.clone()?;
+    let audio_url = req_audio.url.clone()?;
+    let headers = req_video
+        .http_headers
+        .as_ref()
+        .or(req_audio.http_headers.as_ref())
+        .or(doc.http_headers.as_ref());
+    Some(SelectedStream {
+        stream_url,
+        audio_url: Some(audio_url),
+        headers: headers_from_map(headers),
+        qualities: Vec::new(),
+        initial_quality: 0,
+    })
+}
+
+fn is_playable_top_level_url(doc: &YtDlpDoc, url: &str) -> bool {
+    let top_proto_ok = match doc.protocol.as_deref() {
+        None | Some("") => true,
+        Some(proto) => {
+            is_direct_http_protocol(Some(proto)) || proto.to_ascii_lowercase().contains("m3u8")
+        }
+    };
+    if !top_proto_ok || is_codec_none(doc.vcodec.as_deref()) || is_codec_none(doc.acodec.as_deref())
+    {
+        return false;
+    }
+    if let Some(fmt) = doc.formats.iter().find(|f| f.url.as_deref() == Some(url)) {
+        return is_muxed_http_format(fmt) || is_hls_video_format(fmt);
+    }
+    true
+}
+
+fn select_direct_url(doc: &YtDlpDoc, url: &str, qualities: Vec<QualityOption>) -> SelectedStream {
+    if let Some(initial) = qualities.iter().position(|opt| opt.url == url) {
+        let audio_url = qualities[initial].audio_url.clone();
+        let headers = doc
+            .http_headers
+            .as_ref()
+            .or_else(|| find_format_headers(&doc.formats, url));
+        return SelectedStream {
+            stream_url: url.to_owned(),
+            audio_url,
+            headers: headers_from_map(headers),
+            qualities,
+            initial_quality: initial,
+        };
+    }
+    if let Some(fmt) = doc.formats.iter().find(|f| f.url.as_deref() == Some(url)) {
+        let label = format_quality_label(fmt, fmt.height.unwrap_or(0));
+        if let Some(initial) = qualities.iter().position(|opt| opt.label == label) {
+            let chosen = &qualities[initial];
+            let headers =
+                find_format_headers(&doc.formats, &chosen.url).or(doc.http_headers.as_ref());
+            return SelectedStream {
+                stream_url: chosen.url.clone(),
+                audio_url: chosen.audio_url.clone(),
+                headers: headers_from_map(headers),
+                qualities,
+                initial_quality: initial,
+            };
+        }
+    }
+    SelectedStream {
+        stream_url: url.to_owned(),
+        audio_url: None,
+        headers: headers_from_map(doc.http_headers.as_ref()),
+        qualities: Vec::new(),
+        initial_quality: 0,
+    }
+}
+
+fn select_from_qualities(
     doc: &YtDlpDoc,
     qualities: Vec<QualityOption>,
-) -> Option<(String, StreamHeaders, Vec<QualityOption>, usize)> {
-    if let Some(url) = doc.url.as_deref().filter(|u| is_http(u)) {
-        if let Some(initial) = qualities.iter().position(|opt| opt.url == url) {
-            return Some((
-                url.to_owned(),
-                headers_from_map(doc.http_headers.as_ref()),
-                qualities,
-                initial,
-            ));
-        }
-        return Some((
-            url.to_owned(),
-            headers_from_map(doc.http_headers.as_ref()),
-            Vec::new(),
-            0,
-        ));
-    }
-    let best_idx = qualities.len().checked_sub(1)?;
-    let best_url = qualities.get(best_idx)?.url.clone();
-    let headers = doc
-        .formats
-        .iter()
-        .find(|fmt| fmt.url.as_deref() == Some(best_url.as_str()))
-        .and_then(|fmt| fmt.http_headers.as_ref())
+    requested_pair: Option<(&YtDlpFormat, &YtDlpFormat)>,
+) -> SelectedStream {
+    let initial_idx = pick_initial_quality(&qualities, requested_pair);
+    let chosen = &qualities[initial_idx];
+    let headers = find_format_headers(&doc.formats, &chosen.url)
+        .or_else(|| {
+            chosen
+                .audio_url
+                .as_deref()
+                .and_then(|audio| find_format_headers(&doc.formats, audio))
+        })
+        .or_else(|| {
+            requested_pair.and_then(|(v, a)| v.http_headers.as_ref().or(a.http_headers.as_ref()))
+        })
         .or(doc.http_headers.as_ref());
-    Some((best_url, headers_from_map(headers), qualities, best_idx))
+    SelectedStream {
+        stream_url: chosen.url.clone(),
+        audio_url: chosen.audio_url.clone(),
+        headers: headers_from_map(headers),
+        qualities,
+        initial_quality: initial_idx,
+    }
+}
+
+fn pick_initial_quality(
+    qualities: &[QualityOption],
+    requested_pair: Option<(&YtDlpFormat, &YtDlpFormat)>,
+) -> usize {
+    let best_idx = qualities.len() - 1;
+    let Some((req_video, _)) = requested_pair else {
+        return best_idx;
+    };
+    let best_height = qualities[best_idx].resolution.map_or(0, |(_, h)| h);
+    let req_height = req_video.height.unwrap_or(0);
+    if best_height > req_height {
+        return best_idx;
+    }
+    if let Some(url) = req_video.url.as_deref()
+        && let Some(idx) = qualities.iter().position(|opt| opt.url == url)
+    {
+        return idx;
+    }
+    let req_label = format_quality_label(req_video, req_height);
+    qualities
+        .iter()
+        .position(|opt| opt.label == req_label)
+        .unwrap_or(best_idx)
+}
+
+fn extract_requested_pair(doc: &YtDlpDoc) -> Option<(&YtDlpFormat, &YtDlpFormat)> {
+    let [first, second] = doc.requested_formats.as_slice() else {
+        return None;
+    };
+    if is_video_only_http_format(first) && is_audio_only_http_format(second) {
+        Some((first, second))
+    } else if is_video_only_http_format(second) && is_audio_only_http_format(first) {
+        Some((second, first))
+    } else {
+        None
+    }
+}
+
+fn find_format_headers<'a>(
+    formats: &'a [YtDlpFormat],
+    url: &str,
+) -> Option<&'a BTreeMap<String, String>> {
+    formats
+        .iter()
+        .find(|fmt| fmt.url.as_deref() == Some(url))
+        .and_then(|fmt| fmt.http_headers.as_ref())
 }
 
 fn collect_compatible_qualities(formats: &[YtDlpFormat]) -> Vec<QualityOption> {
-    let mut candidates: Vec<(u32, u64, QualityOption)> = formats
+    let audio_formats: Vec<&YtDlpFormat> = formats
         .iter()
-        .filter(|fmt| is_compatible_format(fmt))
-        .filter_map(|fmt| {
-            let url = fmt.url.as_deref().filter(|u| is_http(u))?;
-            let height = fmt.height.unwrap_or(0);
-            let width = fmt.width.unwrap_or(0);
-            let bitrate = fmt
-                .tbr
-                .filter(|v| v.is_finite() && *v > 0.0)
-                .map_or(0, |kbps| (kbps * 1000.0) as u64);
-            let label = format_quality_label(fmt, height);
-            let mut option = QualityOption::new(label, url);
-            if width > 0 && height > 0 {
-                option = option.resolution(width, height);
-            }
-            if bitrate > 0 {
-                option = option.bandwidth(bitrate);
-            }
-            Some((height, bitrate, option))
-        })
+        .filter(|fmt| is_audio_only_http_format(fmt))
         .collect();
-    candidates.sort_by_key(|(height, bitrate, _)| (*height, *bitrate));
+    let mut candidates: Vec<QualityCandidate> = formats
+        .iter()
+        .filter_map(|fmt| build_quality_candidate(fmt, &audio_formats))
+        .collect();
+    candidates.sort_by_key(|cand| (cand.kind, cand.codec_rank, cand.fps_milli, cand.bitrate));
 
     let mut seen_labels = BTreeSet::new();
-    let mut deduped = Vec::new();
-    for (_, _, option) in candidates.into_iter().rev() {
-        if seen_labels.insert(option.label.clone()) {
-            deduped.push(option);
+    let mut best_per_label: Vec<(u32, u64, QualityOption)> = Vec::new();
+    for cand in candidates.into_iter().rev() {
+        if seen_labels.insert(cand.option.label.clone()) {
+            best_per_label.push((cand.height, cand.bitrate, cand.option));
         }
     }
-    deduped.reverse();
-    deduped
+    best_per_label.sort_by_key(|(height, bitrate, _)| (*height, *bitrate));
+    best_per_label
+        .into_iter()
+        .map(|(_, _, option)| option)
+        .collect()
 }
 
-fn is_compatible_format(fmt: &YtDlpFormat) -> bool {
-    let Some(url) = fmt.url.as_deref() else {
-        return false;
-    };
-    if !is_http(url) {
-        return false;
+fn build_quality_candidate(
+    fmt: &YtDlpFormat,
+    audio_formats: &[&YtDlpFormat],
+) -> Option<QualityCandidate> {
+    let url = fmt.url.as_deref().filter(|u| is_http(u))?;
+    let (kind, audio_url, bitrate) = classify_candidate_stream(fmt, audio_formats)?;
+    let height = fmt.height.unwrap_or(0);
+    let width = fmt.width.unwrap_or(0);
+    let mut option = QualityOption::new(format_quality_label(fmt, height), url);
+    if let Some(audio) = audio_url {
+        option = option.audio_url(audio);
     }
+    if width > 0 && height > 0 {
+        option = option.resolution(width, height);
+    }
+    if bitrate > 0 {
+        option = option.bandwidth(bitrate);
+    }
+    let codec_rank = fmt
+        .vcodec
+        .as_deref()
+        .and_then(video_codec_rank)
+        .unwrap_or(0);
+    let fps_milli = fmt
+        .fps
+        .filter(|fps| fps.is_finite() && *fps > 0.0)
+        .map_or(0, |fps| (fps * 1000.0) as u32);
+    Some(QualityCandidate {
+        height,
+        bitrate,
+        kind,
+        codec_rank,
+        fps_milli,
+        option,
+    })
+}
+
+fn classify_candidate_stream(
+    fmt: &YtDlpFormat,
+    audio_formats: &[&YtDlpFormat],
+) -> Option<(StreamKind, Option<String>, u64)> {
+    if is_muxed_http_format(fmt) {
+        return Some((
+            StreamKind::Muxed,
+            None,
+            positive_kbps_to_bps(fmt.tbr, fmt.vbr),
+        ));
+    }
+    if is_hls_video_format(fmt) {
+        return Some((
+            StreamKind::Hls,
+            None,
+            positive_kbps_to_bps(fmt.tbr, fmt.vbr),
+        ));
+    }
+    if is_video_only_http_format(fmt) {
+        let audio = best_audio_for_video(fmt, audio_formats)?;
+        let audio_url = audio.url.as_deref()?.to_owned();
+        let total_bps = positive_kbps_to_bps(fmt.vbr, fmt.tbr)
+            .saturating_add(positive_kbps_to_bps(audio.abr, audio.tbr));
+        return Some((StreamKind::Split, Some(audio_url), total_bps));
+    }
+    None
+}
+
+fn best_audio_for_video<'a>(
+    video: &YtDlpFormat,
+    audio_formats: &[&'a YtDlpFormat],
+) -> Option<&'a YtDlpFormat> {
+    let video_mp4_family = is_mp4_family_ext(video.ext.as_deref());
+    audio_formats
+        .iter()
+        .copied()
+        .max_by_key(|audio| audio_rank(audio, video_mp4_family))
+}
+
+fn audio_rank(audio: &YtDlpFormat, video_mp4_family: bool) -> (i32, u8, u8, bool, bool, bool, u64) {
+    let lang_pref = audio.language_preference.unwrap_or(0);
+    let native_container = u8::from(is_native_audio_ext(audio.ext.as_deref()));
+    let codec_tier = audio
+        .acodec
+        .as_deref()
+        .and_then(audio_codec_tier)
+        .unwrap_or(0);
+    let bitrate = positive_kbps_to_bps(audio.abr, audio.tbr);
+    let high_quality = bitrate >= HIGH_QUALITY_AUDIO_BPS;
+    let non_drc = !is_drc_format(audio);
+    let same_family = is_mp4_family_ext(audio.ext.as_deref()) == video_mp4_family;
+    (
+        lang_pref,
+        native_container,
+        codec_tier,
+        high_quality,
+        non_drc,
+        same_family,
+        bitrate,
+    )
+}
+
+fn has_codec(codec: Option<&str>) -> bool {
+    codec.is_some_and(|c| !c.is_empty() && !c.eq_ignore_ascii_case("none"))
+}
+
+fn is_codec_none(codec: Option<&str>) -> bool {
+    codec.is_some_and(|c| c.eq_ignore_ascii_case("none"))
+}
+
+fn is_hls_format(fmt: &YtDlpFormat) -> bool {
     let protocol = fmt.protocol.as_deref().unwrap_or("");
     let ext = fmt.ext.as_deref().unwrap_or("");
-    let is_hls = protocol.contains("m3u8") || ext.eq_ignore_ascii_case("m3u8");
-    let has_video = fmt.vcodec.as_deref().is_some_and(|v| v != "none");
-    let has_audio = fmt.acodec.as_deref().is_some_and(|a| a != "none");
-    if is_hls {
-        return has_video || fmt.vcodec.is_none();
+    protocol.to_ascii_lowercase().contains("m3u8")
+        || ext.eq_ignore_ascii_case("m3u8")
+        || ext.eq_ignore_ascii_case("m3u")
+}
+
+fn is_direct_http_protocol(protocol: Option<&str>) -> bool {
+    match protocol {
+        None | Some("") => true,
+        Some(proto) => proto.eq_ignore_ascii_case("http") || proto.eq_ignore_ascii_case("https"),
     }
-    let supported_ext = matches!(
-        ext.to_ascii_lowercase().as_str(),
-        "mp4" | "m4v" | "mkv" | "webm" | "mov"
-    );
-    supported_ext && has_video && has_audio
+}
+
+fn matches_ext(ext: &str, allowed: &[&str]) -> bool {
+    allowed.iter().any(|cand| ext.eq_ignore_ascii_case(cand))
+}
+
+fn is_direct_container_ext(ext: &str) -> bool {
+    !ext.eq_ignore_ascii_case("m3u8")
+        && !ext.eq_ignore_ascii_case("m3u")
+        && matches_ext(ext, VIDEO_EXTENSIONS)
+}
+
+fn is_split_video_ext(ext: &str) -> bool {
+    matches_ext(ext, &["mp4", "m4v", "mkv", "webm", "mov"])
+}
+
+fn is_split_audio_ext(ext: &str) -> bool {
+    matches_ext(ext, &["m4a", "mp4", "webm", "mkv", "opus", "ogg", "aac"])
+}
+
+fn is_audio_only_ext(ext: &str) -> bool {
+    matches_ext(ext, &["m4a", "opus", "ogg", "aac"])
+}
+
+fn is_native_audio_ext(ext: Option<&str>) -> bool {
+    ext.is_some_and(|e| matches_ext(e, &["m4a", "mp4", "webm", "mkv"]))
+}
+
+fn is_mp4_family_ext(ext: Option<&str>) -> bool {
+    ext.is_some_and(|e| matches_ext(e, &["mp4", "m4v", "m4a", "mov"]))
+}
+
+fn is_drc_format(fmt: &YtDlpFormat) -> bool {
+    fmt.format_id
+        .as_deref()
+        .is_some_and(|id| id.to_ascii_lowercase().contains("drc"))
+}
+
+fn video_codec_rank(vcodec: &str) -> Option<u8> {
+    let lower = vcodec.to_ascii_lowercase();
+    let head = lower.split('.').next().unwrap_or("");
+    match head {
+        "avc1" | "avc3" | "avc" | "h264" | "x264" => Some(4),
+        "hvc1" | "hev1" | "hevc" | "h265" | "x265" => Some(3),
+        "av01" | "av1" => Some(2),
+        "vp09" | "vp9" => Some(1),
+        "vp08" | "vp8" => Some(0),
+        _ => None,
+    }
+}
+
+fn audio_codec_tier(acodec: &str) -> Option<u8> {
+    let lower = acodec.to_ascii_lowercase();
+    if lower == "mp4a.6b" {
+        return Some(1);
+    }
+    let head = lower.split('.').next().unwrap_or("");
+    match head {
+        "opus" | "mp4a" | "aac" => Some(2),
+        "flac" | "vorbis" | "mp3" | "ac-3" | "ec-3" | "ac3" | "eac3" => Some(1),
+        _ => None,
+    }
+}
+
+fn is_direct_http_format(fmt: &YtDlpFormat) -> bool {
+    fmt.url.as_deref().is_some_and(is_http)
+        && !is_hls_format(fmt)
+        && is_direct_http_protocol(fmt.protocol.as_deref())
+}
+
+fn is_hls_video_format(fmt: &YtDlpFormat) -> bool {
+    if !fmt.url.as_deref().is_some_and(is_http) || !is_hls_format(fmt) {
+        return false;
+    }
+    if is_codec_none(fmt.acodec.as_deref()) {
+        return false;
+    }
+    if has_codec(fmt.vcodec.as_deref()) {
+        return true;
+    }
+    if fmt.vcodec.is_some() {
+        return false;
+    }
+    let audio_only_hint = (has_codec(fmt.acodec.as_deref())
+        || fmt.ext.as_deref().is_some_and(is_audio_only_ext))
+        && fmt.height.is_none()
+        && fmt.width.is_none();
+    !audio_only_hint
+}
+
+fn is_muxed_http_format(fmt: &YtDlpFormat) -> bool {
+    if !is_direct_http_format(fmt) {
+        return false;
+    }
+    let ext = fmt.ext.as_deref().unwrap_or("");
+    is_direct_container_ext(ext)
+        && has_codec(fmt.vcodec.as_deref())
+        && has_codec(fmt.acodec.as_deref())
+}
+
+fn is_video_only_http_format(fmt: &YtDlpFormat) -> bool {
+    if !is_direct_http_format(fmt) {
+        return false;
+    }
+    let ext = fmt.ext.as_deref().unwrap_or("");
+    is_split_video_ext(ext)
+        && is_codec_none(fmt.acodec.as_deref())
+        && fmt.vcodec.as_deref().and_then(video_codec_rank).is_some()
+}
+
+fn is_audio_only_http_format(fmt: &YtDlpFormat) -> bool {
+    if !is_direct_http_format(fmt) {
+        return false;
+    }
+    let ext = fmt.ext.as_deref().unwrap_or("");
+    let no_video =
+        is_codec_none(fmt.vcodec.as_deref()) || (fmt.vcodec.is_none() && is_audio_only_ext(ext));
+    is_split_audio_ext(ext)
+        && no_video
+        && fmt.acodec.as_deref().and_then(audio_codec_tier).is_some()
+}
+
+fn positive_kbps_to_bps(primary: Option<f64>, fallback: Option<f64>) -> u64 {
+    [primary, fallback]
+        .into_iter()
+        .flatten()
+        .find(|v| v.is_finite() && *v > 0.0)
+        .map_or(0, |kbps| (kbps * 1000.0) as u64)
 }
 
 fn format_quality_label(fmt: &YtDlpFormat, height: u32) -> String {
@@ -375,7 +753,16 @@ fn format_quality_label(fmt: &YtDlpFormat, height: u32) -> String {
         .unwrap_or_else(|| tr!("fallback-stream-title"))
 }
 
-fn headers_from_map(raw: Option<&std::collections::BTreeMap<String, String>>) -> StreamHeaders {
+fn is_managed_header(name: &str) -> bool {
+    name.eq_ignore_ascii_case("accept-encoding")
+        || name.eq_ignore_ascii_case("range")
+        || name.eq_ignore_ascii_case("host")
+        || name.eq_ignore_ascii_case("connection")
+        || name.eq_ignore_ascii_case("content-length")
+        || name.eq_ignore_ascii_case("transfer-encoding")
+}
+
+fn headers_from_map(raw: Option<&BTreeMap<String, String>>) -> StreamHeaders {
     let mut headers = StreamHeaders::default();
     let Some(raw) = raw else {
         return headers;
@@ -385,16 +772,14 @@ fn headers_from_map(raw: Option<&std::collections::BTreeMap<String, String>>) ->
             headers.user_agent = Some(value.clone());
         } else if name.eq_ignore_ascii_case("referer") {
             headers.referer = Some(value.clone());
-        } else {
+        } else if !is_managed_header(name) && headers.custom.len() < MAX_CUSTOM_HEADERS {
             headers.custom.push((name.clone(), value.clone()));
         }
     }
     headers
 }
 
-fn collect_remote_subtitles(
-    map: &std::collections::BTreeMap<String, Vec<YtDlpSubtitle>>,
-) -> Vec<RemoteSubtitle> {
+fn collect_remote_subtitles(map: &BTreeMap<String, Vec<YtDlpSubtitle>>) -> Vec<RemoteSubtitle> {
     let mut out = Vec::new();
     for (lang, variants) in map {
         if out.len() >= MAX_REMOTE_SUBTITLES {
@@ -444,11 +829,16 @@ fn is_http(url: &str) -> bool {
 struct YtDlpDoc {
     title: Option<String>,
     url: Option<String>,
-    http_headers: Option<std::collections::BTreeMap<String, String>>,
+    protocol: Option<String>,
+    vcodec: Option<String>,
+    acodec: Option<String>,
+    http_headers: Option<BTreeMap<String, String>>,
     #[serde(default)]
     formats: Vec<YtDlpFormat>,
     #[serde(default)]
-    subtitles: std::collections::BTreeMap<String, Vec<YtDlpSubtitle>>,
+    requested_formats: Vec<YtDlpFormat>,
+    #[serde(default)]
+    subtitles: BTreeMap<String, Vec<YtDlpSubtitle>>,
 }
 
 #[derive(Deserialize)]
@@ -462,8 +852,12 @@ struct YtDlpFormat {
     acodec: Option<String>,
     width: Option<u32>,
     height: Option<u32>,
+    fps: Option<f64>,
     tbr: Option<f64>,
-    http_headers: Option<std::collections::BTreeMap<String, String>>,
+    vbr: Option<f64>,
+    abr: Option<f64>,
+    language_preference: Option<i32>,
+    http_headers: Option<BTreeMap<String, String>>,
 }
 
 #[derive(Deserialize)]
@@ -503,6 +897,21 @@ mod tests {
             classify_url("https:///no-host"),
             Err(UrlError::MissingHost)
         ));
+    }
+
+    #[test]
+    fn classify_url_recognizes_all_advertised_video_extensions() {
+        for ext in [
+            "mp4", "m4v", "mkv", "webm", "mov", "avi", "ts", "m2ts", "mts", "flv", "ogv", "3gp",
+            "wmv", "mpg", "mpeg", "m3u8", "m3u",
+        ] {
+            let url = format!("https://cdn.example.org/media/sample.{ext}?dl=1");
+            assert_eq!(
+                classify_url(&url).unwrap(),
+                UrlKind::DirectMedia,
+                "expected .{ext} URL to classify as DirectMedia"
+            );
+        }
     }
 
     #[test]
@@ -662,6 +1071,568 @@ mod tests {
         assert_eq!(resolved.subtitles[0].url, "HTTPS://cdn.example.org/en.vtt");
     }
 
+    const MIXED_SPLIT_JSON: &str = r#"{
+        "title": "High Res Split",
+        "http_headers": {
+            "User-Agent": "ReelTest/2.0",
+            "Referer": "https://video.example.org/watch?v=4k"
+        },
+        "formats": [
+            {
+                "format_id": "sb0",
+                "url": "https://cdn.example.org/storyboard.mhtml",
+                "ext": "mhtml",
+                "protocol": "mhtml",
+                "vcodec": "none",
+                "acodec": "none"
+            },
+            {
+                "format_id": "18",
+                "url": "https://cdn.example.org/360p-muxed.mp4",
+                "ext": "mp4",
+                "protocol": "https",
+                "vcodec": "avc1.42001E",
+                "acodec": "mp4a.40.2",
+                "width": 640,
+                "height": 360,
+                "tbr": 700.0
+            },
+            {
+                "format_id": "134",
+                "url": "https://cdn.example.org/360p-video.mp4",
+                "ext": "mp4",
+                "protocol": "https",
+                "vcodec": "avc1.4d401e",
+                "acodec": "none",
+                "width": 640,
+                "height": 360,
+                "vbr": 450.0
+            },
+            {
+                "format_id": "136",
+                "url": "https://cdn.example.org/720p-avc1.mp4",
+                "ext": "mp4",
+                "protocol": "https",
+                "vcodec": "avc1.4d401f",
+                "acodec": "none",
+                "width": 1280,
+                "height": 720,
+                "vbr": 1800.0
+            },
+            {
+                "format_id": "270",
+                "url": "https://cdn.example.org/1080p-silent.m3u8",
+                "ext": "mp4",
+                "protocol": "m3u8_native",
+                "vcodec": "avc1.640028",
+                "acodec": "none",
+                "width": 1920,
+                "height": 1080,
+                "tbr": 4500.0
+            },
+            {
+                "format_id": "248",
+                "url": "https://cdn.example.org/1080p-vp9.webm",
+                "ext": "webm",
+                "protocol": "https",
+                "vcodec": "vp9",
+                "acodec": "none",
+                "width": 1920,
+                "height": 1080,
+                "fps": 30.0,
+                "vbr": 2400.0
+            },
+            {
+                "format_id": "137",
+                "url": "https://cdn.example.org/1080p-avc1.mp4",
+                "ext": "mp4",
+                "protocol": "https",
+                "vcodec": "avc1.640028",
+                "acodec": "none",
+                "width": 1920,
+                "height": 1080,
+                "fps": 30.0,
+                "vbr": 3800.0
+            },
+            {
+                "format_id": "271",
+                "url": "https://cdn.example.org/1440p-vp9.webm",
+                "ext": "webm",
+                "protocol": "https",
+                "vcodec": "vp09.00.50.08",
+                "acodec": "none",
+                "width": 2560,
+                "height": 1440,
+                "vbr": 8000.0
+            },
+            {
+                "format_id": "313",
+                "url": "https://cdn.example.org/2160p-vp9.webm",
+                "ext": "webm",
+                "protocol": "https",
+                "vcodec": "vp9",
+                "acodec": "none",
+                "width": 3840,
+                "height": 2160,
+                "vbr": 16000.0
+            },
+            {
+                "format_id": "401",
+                "url": "https://cdn.example.org/2160p-av01.mp4",
+                "ext": "mp4",
+                "protocol": "https",
+                "vcodec": "av01.0.12M.08",
+                "acodec": "none",
+                "width": 3840,
+                "height": 2160,
+                "vbr": 12000.0
+            },
+            {
+                "format_id": "dash-4k",
+                "url": "https://cdn.example.org/2160p.mpd",
+                "ext": "mp4",
+                "protocol": "http_dash_segments",
+                "vcodec": "avc1.640033",
+                "acodec": "none",
+                "width": 3840,
+                "height": 2160,
+                "vbr": 25000.0
+            },
+            {
+                "format_id": "139",
+                "url": "https://cdn.example.org/audio-low.m4a",
+                "ext": "m4a",
+                "protocol": "https",
+                "vcodec": "none",
+                "acodec": "mp4a.40.5",
+                "abr": 48.0,
+                "language_preference": 10
+            },
+            {
+                "format_id": "140-drc",
+                "url": "https://cdn.example.org/audio-drc.m4a",
+                "ext": "m4a",
+                "protocol": "https",
+                "vcodec": "none",
+                "acodec": "mp4a.40.2",
+                "abr": 128.0,
+                "language_preference": 10
+            },
+            {
+                "format_id": "140-dub",
+                "url": "https://cdn.example.org/audio-dub.m4a",
+                "ext": "m4a",
+                "protocol": "https",
+                "vcodec": "none",
+                "acodec": "mp4a.40.2",
+                "abr": 128.0,
+                "language_preference": -1
+            },
+            {
+                "format_id": "140",
+                "url": "https://cdn.example.org/audio-aac.m4a",
+                "ext": "m4a",
+                "protocol": "https",
+                "vcodec": "none",
+                "acodec": "mp4a.40.2",
+                "abr": 128.0,
+                "language_preference": 10
+            },
+            {
+                "format_id": "251",
+                "url": "https://cdn.example.org/audio-opus.webm",
+                "ext": "webm",
+                "protocol": "https",
+                "vcodec": "none",
+                "acodec": "opus",
+                "abr": 130.0,
+                "language_preference": 10
+            }
+        ]
+    }"#;
+
+    const PRECEDENCE_AND_CROSS_CONTAINER_JSON: &str = r#"{
+        "title": "Mixed Streams",
+        "formats": [
+            {
+                "format_id": "mux-720",
+                "url": "https://cdn.example.org/720p-muxed.mp4",
+                "ext": "mp4",
+                "protocol": "https",
+                "vcodec": "avc1",
+                "acodec": "mp4a",
+                "width": 1280,
+                "height": 720,
+                "tbr": 2000.0
+            },
+            {
+                "format_id": "split-720",
+                "url": "https://cdn.example.org/720p-split.mp4",
+                "ext": "mp4",
+                "protocol": "https",
+                "vcodec": "avc1",
+                "acodec": "none",
+                "width": 1280,
+                "height": 720,
+                "vbr": 3000.0
+            },
+            {
+                "format_id": "hls-1080",
+                "url": "https://cdn.example.org/1080p.m3u8",
+                "ext": "mp4",
+                "protocol": "m3u8_native",
+                "vcodec": "avc1",
+                "acodec": "mp4a",
+                "width": 1920,
+                "height": 1080,
+                "tbr": 4000.0
+            },
+            {
+                "format_id": "split-1080",
+                "url": "https://cdn.example.org/1080p-split.mp4",
+                "ext": "mp4",
+                "protocol": "https",
+                "vcodec": "avc1",
+                "acodec": "none",
+                "width": 1920,
+                "height": 1080,
+                "vbr": 4500.0
+            },
+            {
+                "format_id": "split-1440-hevc",
+                "url": "https://cdn.example.org/1440p-hevc.mkv",
+                "ext": "mkv",
+                "protocol": "https",
+                "vcodec": "hev1.1.6.L120.90",
+                "acodec": "none",
+                "width": 2560,
+                "height": 1440,
+                "vbr": 7000.0
+            },
+            {
+                "format_id": "low-m4a",
+                "url": "https://cdn.example.org/audio-48k.m4a",
+                "ext": "m4a",
+                "protocol": "https",
+                "vcodec": "none",
+                "acodec": "mp4a.40.5",
+                "abr": 48.0
+            },
+            {
+                "format_id": "high-opus",
+                "url": "https://cdn.example.org/audio-160k.webm",
+                "ext": "webm",
+                "protocol": "https",
+                "vcodec": "none",
+                "acodec": "opus",
+                "abr": 160.0
+            }
+        ]
+    }"#;
+
+    const REQUESTED_WITH_FORMATS_JSON: &str = r#"{
+        "title": "Requested Pair",
+        "requested_formats": [
+            {
+                "format_id": "248",
+                "url": "https://cdn.example.org/1080p-vp9.webm",
+                "ext": "webm",
+                "protocol": "https",
+                "vcodec": "vp9",
+                "acodec": "none",
+                "width": 1920,
+                "height": 1080,
+                "http_headers": { "User-Agent": "ReqAgent/1.0" }
+            },
+            {
+                "format_id": "251",
+                "url": "https://cdn.example.org/audio.webm",
+                "ext": "webm",
+                "protocol": "https",
+                "vcodec": "none",
+                "acodec": "opus"
+            }
+        ],
+        "formats": [
+            {
+                "format_id": "18",
+                "url": "https://cdn.example.org/360p.mp4",
+                "ext": "mp4",
+                "protocol": "https",
+                "vcodec": "avc1",
+                "acodec": "mp4a",
+                "width": 640,
+                "height": 360
+            },
+            {
+                "format_id": "137",
+                "url": "https://cdn.example.org/1080p-avc1.mp4",
+                "ext": "mp4",
+                "protocol": "https",
+                "vcodec": "avc1",
+                "acodec": "none",
+                "width": 1920,
+                "height": 1080,
+                "http_headers": { "User-Agent": "FmtAgent/1.0" }
+            },
+            {
+                "format_id": "248",
+                "url": "https://cdn.example.org/1080p-vp9.webm",
+                "ext": "webm",
+                "protocol": "https",
+                "vcodec": "vp9",
+                "acodec": "none",
+                "width": 1920,
+                "height": 1080
+            },
+            {
+                "format_id": "251",
+                "url": "https://cdn.example.org/audio.webm",
+                "ext": "webm",
+                "protocol": "https",
+                "vcodec": "none",
+                "acodec": "opus",
+                "abr": 128.0
+            }
+        ]
+    }"#;
+
+    const REQUESTED_ONLY_JSON: &str = r#"{
+        "title": "Requested Only",
+        "requested_formats": [
+            {
+                "format_id": "137",
+                "url": "https://cdn.example.org/1080p.mp4",
+                "ext": "mp4",
+                "protocol": "https",
+                "vcodec": "avc1",
+                "acodec": "none",
+                "width": 1920,
+                "height": 1080,
+                "http_headers": { "Referer": "https://video.example.org/" }
+            },
+            {
+                "format_id": "140",
+                "url": "https://cdn.example.org/audio.m4a",
+                "ext": "m4a",
+                "protocol": "https",
+                "vcodec": "none",
+                "acodec": "mp4a.40.2"
+            }
+        ]
+    }"#;
+
+    const HIGHER_MUXED_OVER_SPLIT_JSON: &str = r#"{
+        "title": "Higher Muxed Beats Lower Split",
+        "requested_formats": [
+            {
+                "format_id": "136",
+                "url": "https://cdn.example.org/720p-video.mp4",
+                "ext": "mp4",
+                "protocol": "https",
+                "vcodec": "avc1",
+                "acodec": "none",
+                "width": 1280,
+                "height": 720
+            },
+            {
+                "format_id": "140",
+                "url": "https://cdn.example.org/audio.m4a",
+                "ext": "m4a",
+                "protocol": "https",
+                "vcodec": "none",
+                "acodec": "mp4a.40.2"
+            }
+        ],
+        "formats": [
+            {
+                "format_id": "136",
+                "url": "https://cdn.example.org/720p-video.mp4",
+                "ext": "mp4",
+                "protocol": "https",
+                "vcodec": "avc1",
+                "acodec": "none",
+                "width": 1280,
+                "height": 720
+            },
+            {
+                "format_id": "140",
+                "url": "https://cdn.example.org/audio.m4a",
+                "ext": "m4a",
+                "protocol": "https",
+                "vcodec": "none",
+                "acodec": "mp4a.40.2"
+            },
+            {
+                "format_id": "mux-1080",
+                "url": "https://cdn.example.org/1080p-muxed.mp4",
+                "ext": "mp4",
+                "protocol": "https",
+                "vcodec": "avc1",
+                "acodec": "mp4a.40.2",
+                "width": 1920,
+                "height": 1080
+            }
+        ]
+    }"#;
+
+    const SEGMENTED_ONLY_JSON: &str = r#"{
+        "title": "Segmented Only",
+        "formats": [
+            {
+                "format_id": "dash-v",
+                "url": "https://cdn.example.org/video.mpd",
+                "ext": "mp4",
+                "protocol": "http_dash_segments",
+                "vcodec": "avc1",
+                "acodec": "none",
+                "height": 1080
+            },
+            {
+                "format_id": "dash-a",
+                "url": "https://cdn.example.org/audio.mpd",
+                "ext": "m4a",
+                "protocol": "http_dash_segments",
+                "vcodec": "none",
+                "acodec": "mp4a.40.2"
+            }
+        ]
+    }"#;
+
+    #[test]
+    fn parse_yt_dlp_json_pairs_split_video_and_audio_across_mixed_qualities() {
+        let resolved =
+            parse_yt_dlp_json(MIXED_SPLIT_JSON).expect("parses mixed muxed + split yt-dlp json");
+        let labels: Vec<&str> = resolved
+            .qualities
+            .iter()
+            .map(|q| q.label.as_str())
+            .collect();
+        assert_eq!(labels, vec!["360p", "720p", "1080p", "1440p", "2160p"]);
+
+        let expected = [
+            ("https://cdn.example.org/360p-muxed.mp4", None),
+            (
+                "https://cdn.example.org/720p-avc1.mp4",
+                Some("https://cdn.example.org/audio-aac.m4a"),
+            ),
+            (
+                "https://cdn.example.org/1080p-avc1.mp4",
+                Some("https://cdn.example.org/audio-aac.m4a"),
+            ),
+            (
+                "https://cdn.example.org/1440p-vp9.webm",
+                Some("https://cdn.example.org/audio-opus.webm"),
+            ),
+            (
+                "https://cdn.example.org/2160p-av01.mp4",
+                Some("https://cdn.example.org/audio-aac.m4a"),
+            ),
+        ];
+        for (option, (url, audio_url)) in resolved.qualities.iter().zip(expected) {
+            assert_eq!(option.url, url);
+            assert_eq!(option.audio_url.as_deref(), audio_url);
+        }
+        assert_eq!(resolved.initial_quality, 4);
+        assert_eq!(
+            resolved.stream_url,
+            "https://cdn.example.org/2160p-av01.mp4"
+        );
+        assert_eq!(
+            resolved.audio_url.as_deref(),
+            Some("https://cdn.example.org/audio-aac.m4a")
+        );
+
+        let options = resolved.to_stream_options(Duration::from_secs(42));
+        assert_eq!(
+            options.audio_url.as_deref(),
+            Some("https://cdn.example.org/audio-aac.m4a")
+        );
+        assert_eq!(options.start_at, Duration::from_secs(42));
+        assert_eq!(options.qualities.len(), 5);
+        assert_eq!(options.initial_quality, 4);
+        assert_eq!(options.headers.user_agent.as_deref(), Some("ReelTest/2.0"));
+    }
+
+    #[test]
+    fn parse_yt_dlp_json_prefers_muxed_and_hls_at_same_height_and_pairs_cross_container() {
+        let resolved = parse_yt_dlp_json(PRECEDENCE_AND_CROSS_CONTAINER_JSON)
+            .expect("parses mixed muxed/hls/split");
+        let labels: Vec<&str> = resolved
+            .qualities
+            .iter()
+            .map(|q| q.label.as_str())
+            .collect();
+        assert_eq!(labels, vec!["720p", "1080p", "1440p"]);
+        assert_eq!(
+            resolved.qualities[0].url,
+            "https://cdn.example.org/720p-muxed.mp4"
+        );
+        assert_eq!(resolved.qualities[0].audio_url, None);
+        assert_eq!(
+            resolved.qualities[1].url,
+            "https://cdn.example.org/1080p.m3u8"
+        );
+        assert_eq!(resolved.qualities[1].audio_url, None);
+        assert_eq!(
+            resolved.qualities[2].url,
+            "https://cdn.example.org/1440p-hevc.mkv"
+        );
+        assert_eq!(
+            resolved.qualities[2].audio_url.as_deref(),
+            Some("https://cdn.example.org/audio-160k.webm")
+        );
+    }
+
+    #[test]
+    fn parse_yt_dlp_json_handles_requested_formats_and_prefers_higher_muxed() {
+        let resolved =
+            parse_yt_dlp_json(REQUESTED_WITH_FORMATS_JSON).expect("parses requested_formats");
+        assert_eq!(resolved.qualities.len(), 2);
+        assert_eq!(resolved.initial_quality, 1);
+        assert_eq!(
+            resolved.stream_url,
+            "https://cdn.example.org/1080p-avc1.mp4"
+        );
+        assert_eq!(resolved.headers.user_agent.as_deref(), Some("FmtAgent/1.0"));
+
+        let resolved =
+            parse_yt_dlp_json(REQUESTED_ONLY_JSON).expect("parses requested_formats alone");
+        assert_eq!(resolved.stream_url, "https://cdn.example.org/1080p.mp4");
+        assert_eq!(
+            resolved.audio_url.as_deref(),
+            Some("https://cdn.example.org/audio.m4a")
+        );
+        assert_eq!(
+            resolved
+                .to_stream_options(Duration::ZERO)
+                .audio_url
+                .as_deref(),
+            Some("https://cdn.example.org/audio.m4a")
+        );
+        assert_eq!(
+            resolved.headers.referer.as_deref(),
+            Some("https://video.example.org/")
+        );
+
+        let resolved = parse_yt_dlp_json(HIGHER_MUXED_OVER_SPLIT_JSON)
+            .expect("parses higher muxed over split");
+        assert_eq!(resolved.initial_quality, 1);
+        assert_eq!(
+            resolved.stream_url,
+            "https://cdn.example.org/1080p-muxed.mp4"
+        );
+        assert_eq!(resolved.audio_url, None);
+    }
+
+    #[test]
+    fn parse_yt_dlp_json_rejects_segmented_dash_only() {
+        assert!(matches!(
+            parse_yt_dlp_json(SEGMENTED_ONLY_JSON),
+            Err(UrlError::NoPlayableStream)
+        ));
+    }
+
     #[test]
     fn wait_with_timeout_kills_child_when_canceled() {
         let mut child = Command::new("sleep")
@@ -679,5 +1650,125 @@ mod tests {
             started.elapsed() < Duration::from_secs(1),
             "cancel must terminate subprocess immediately"
         );
+    }
+
+    const DASH_TOP_LEVEL_JSON: &str = r#"{
+        "title": "Dash Top Level",
+        "url": "https://cdn.example.org/manifest.mpd",
+        "protocol": "http_dash_segments",
+        "formats": [
+            {
+                "format_id": "137",
+                "url": "https://cdn.example.org/1080p.mp4",
+                "ext": "mp4",
+                "protocol": "https",
+                "vcodec": "avc1",
+                "acodec": "none",
+                "width": 1920,
+                "height": 1080
+            },
+            {
+                "format_id": "140",
+                "url": "https://cdn.example.org/audio.m4a",
+                "ext": "m4a",
+                "protocol": "https",
+                "vcodec": "none",
+                "acodec": "mp4a.40.2"
+            }
+        ]
+    }"#;
+
+    const DEDUPED_TOP_LEVEL_JSON: &str = r#"{
+        "title": "Deduped Top",
+        "url": "https://cdn.example.org/720p-low.mp4",
+        "formats": [
+            {
+                "format_id": "18",
+                "url": "https://cdn.example.org/360p.mp4",
+                "ext": "mp4",
+                "protocol": "https",
+                "vcodec": "avc1",
+                "acodec": "mp4a",
+                "height": 360,
+                "tbr": 700.0
+            },
+            {
+                "format_id": "22-low",
+                "url": "https://cdn.example.org/720p-low.mp4",
+                "ext": "mp4",
+                "protocol": "https",
+                "vcodec": "avc1",
+                "acodec": "mp4a",
+                "height": 720,
+                "tbr": 1200.0
+            },
+            {
+                "format_id": "22-hi",
+                "url": "https://cdn.example.org/720p-hi.mp4",
+                "ext": "mp4",
+                "protocol": "https",
+                "vcodec": "avc1",
+                "acodec": "mp4a",
+                "height": 720,
+                "tbr": 2400.0
+            }
+        ]
+    }"#;
+
+    #[test]
+    fn parse_yt_dlp_json_skips_unplayable_top_level_url_and_preserves_deduped_qualities() {
+        let resolved = parse_yt_dlp_json(DASH_TOP_LEVEL_JSON).expect("falls back to paired");
+        assert_eq!(resolved.stream_url, "https://cdn.example.org/1080p.mp4");
+        assert_eq!(
+            resolved.audio_url.as_deref(),
+            Some("https://cdn.example.org/audio.m4a")
+        );
+
+        let resolved =
+            parse_yt_dlp_json(DEDUPED_TOP_LEVEL_JSON).expect("preserves deduped qualities");
+        assert_eq!(resolved.qualities.len(), 2);
+        assert_eq!(resolved.initial_quality, 1);
+        assert_eq!(resolved.stream_url, "https://cdn.example.org/720p-hi.mp4");
+    }
+
+    #[test]
+    fn headers_from_map_strips_managed_headers_and_caps_custom_count() {
+        let mut raw = BTreeMap::new();
+        raw.insert("User-Agent".to_owned(), "Agent/1".to_owned());
+        raw.insert("Referer".to_owned(), "https://example.org/".to_owned());
+        raw.insert("Accept-Encoding".to_owned(), "gzip, deflate, br".to_owned());
+        raw.insert("Range".to_owned(), "bytes=0-10".to_owned());
+        raw.insert("Host".to_owned(), "cdn.example.org".to_owned());
+        raw.insert("Connection".to_owned(), "keep-alive".to_owned());
+        raw.insert("Content-Length".to_owned(), "42".to_owned());
+        raw.insert("Transfer-Encoding".to_owned(), "chunked".to_owned());
+        for i in 0..40 {
+            raw.insert(format!("X-Custom-{i:02}"), format!("v{i}"));
+        }
+        let parsed = headers_from_map(Some(&raw));
+        assert_eq!(parsed.user_agent.as_deref(), Some("Agent/1"));
+        assert_eq!(parsed.referer.as_deref(), Some("https://example.org/"));
+        assert_eq!(parsed.custom.len(), MAX_CUSTOM_HEADERS);
+        assert!(parsed.custom.iter().all(|(k, _)| !is_managed_header(k)));
+    }
+
+    #[test]
+    fn parse_yt_dlp_json_rejects_audio_only_hls_renditions_without_vcodec() {
+        let json = r#"{
+            "title": "Audio Only HLS",
+            "formats": [
+                {
+                    "format_id": "hls-audio",
+                    "url": "https://cdn.example.org/audio.m3u8",
+                    "protocol": "m3u8_native",
+                    "ext": "mp4",
+                    "acodec": "mp4a.40.2"
+                }
+            ]
+        }"#;
+        assert!(matches!(
+            parse_yt_dlp_json(json),
+            Err(UrlError::NoPlayableStream)
+        ));
     }
 }

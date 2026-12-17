@@ -28,7 +28,7 @@ use meridian_toolkit::{
 };
 
 use crate::{
-    playback::{first_video_in_folder, is_subtitle_path, mpris_identity},
+    playback::{first_video_in_folder, is_subtitle_path, mpris_identity, video_chooser_patterns},
     state::{MIN_RESUME_SECS, MediaSource, ReelState, StateSaver},
     subtitles::LoadedSubtitle,
     url::{RemoteSubtitle, ResolvedStream, UrlKind, YT_DLP_TIMEOUT},
@@ -1004,10 +1004,8 @@ impl Reel {
     }
 
     fn open_video_chooser(&mut self) {
-        let asked = files::Asked::new(tr!("dialog-open-file-title")).filter(
-            tr!("filter-video"),
-            ["video/*", "*.mkv", "*.mp4", "*.webm", "*.m3u8"],
-        );
+        let asked = files::Asked::new(tr!("dialog-open-file-title"))
+            .filter(tr!("filter-video"), video_chooser_patterns());
         self.chooser_task = Some(self.sender.spawn(async move {
             let result = files::open(asked).await.map_err(|err| err.to_string());
             Message::FileChosen(result)

@@ -12,10 +12,21 @@ use meridian_toolkit::video::MprisIdentity;
 
 const MAX_FOLDER_DEPTH: usize = 8;
 const SUBTITLE_EXTENSIONS: &[&str] = &["srt", "vtt", "ass", "ssa"];
-const VIDEO_EXTENSIONS: &[&str] = &[
+pub const VIDEO_EXTENSIONS: &[&str] = &[
     "mp4", "m4v", "mkv", "webm", "mov", "avi", "ts", "m2ts", "mts", "flv", "ogv", "3gp", "wmv",
     "mpg", "mpeg", "m3u8", "m3u",
 ];
+
+/// File chooser filter patterns covering `video/*`, HLS playlist MIME types,
+/// and explicit globs for every extension in [`VIDEO_EXTENSIONS`].
+pub fn video_chooser_patterns() -> Vec<String> {
+    let mut patterns = Vec::with_capacity(VIDEO_EXTENSIONS.len() + 3);
+    patterns.push("video/*".to_owned());
+    patterns.push("application/vnd.apple.mpegurl".to_owned());
+    patterns.push("application/x-mpegurl".to_owned());
+    patterns.extend(VIDEO_EXTENSIONS.iter().map(|ext| format!("*.{ext}")));
+    patterns
+}
 
 /// Builds the MPRIS2 identity advertised on the session bus for Reel.
 pub fn mpris_identity(desktop_entry: &str) -> MprisIdentity {
@@ -190,11 +201,33 @@ mod tests {
 
     #[test]
     fn video_extension_check_matches_supported_formats() {
-        assert!(is_video_path(Path::new("/clips/movie.mp4")));
-        assert!(is_video_path(Path::new("/clips/movie.MKV")));
-        assert!(is_video_path(Path::new("/clips/stream.m3u8")));
+        for ext in VIDEO_EXTENSIONS {
+            let path = PathBuf::from(format!("/clips/sample.{ext}"));
+            assert!(is_video_path(&path), "expected .{ext} to be recognized");
+            let upper = PathBuf::from(format!("/clips/sample.{}", ext.to_ascii_uppercase()));
+            assert!(is_video_path(&upper), "expected uppercase .{ext} to match");
+        }
         assert!(!is_video_path(Path::new("/clips/movie.srt")));
         assert!(!is_video_path(Path::new("/clips/notes.txt")));
+    }
+
+    #[test]
+    fn video_chooser_patterns_include_mime_and_every_advertised_extension() {
+        let patterns = video_chooser_patterns();
+        assert!(patterns.iter().any(|p| p == "video/*"));
+        assert!(
+            patterns
+                .iter()
+                .any(|p| p == "application/vnd.apple.mpegurl")
+        );
+        assert!(patterns.iter().any(|p| p == "application/x-mpegurl"));
+        for ext in VIDEO_EXTENSIONS {
+            let glob = format!("*.{ext}");
+            assert!(
+                patterns.iter().any(|p| p == &glob),
+                "file chooser filter is missing {glob}"
+            );
+        }
     }
 
     #[test]

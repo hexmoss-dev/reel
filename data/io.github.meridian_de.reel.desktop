@@ -12,5 +12,5 @@ Type=Application
 Categories=AudioVideo;Video;Player;
 Keywords=Video;Movie;Film;Player;Stream;Subtitles;
 Keywords[uk]=Video;Movie;Film;Player;відео;фільм;кіно;програвач;субтитри;потік;
-MimeType=video/mp4;video/x-matroska;video/webm;video/quicktime;video/x-m4v;video/mp2t;application/vnd.apple.mpegurl;application/x-mpegurl;
+MimeType=video/mp4;video/x-matroska;video/webm;video/quicktime;video/x-m4v;video/mp2t;video/vnd.avi;video/x-msvideo;video/x-flv;video/ogg;video/3gpp;video/x-ms-wmv;video/mpeg;application/vnd.apple.mpegurl;application/x-mpegurl;
 StartupNotify=true

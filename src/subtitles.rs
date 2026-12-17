@@ -15,6 +15,10 @@ use std::{
 use crate::{playback::is_subtitle_path, tr};
 
 const MAX_SUBTITLE_FILE_BYTES: u64 = 8 << 20;
+const ISOBMFF_TOP_BOXES: &[[u8; 4]] = &[
+    *b"ftyp", *b"moov", *b"mdat", *b"free", *b"skip", *b"wide", *b"pnot", *b"styp", *b"pdin",
+    *b"uuid", *b"meta", *b"moof",
+];
 
 /// Subtitle track ready to be registered with `VideoPlayer::add_subtitles`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -140,15 +144,17 @@ pub fn extract_embedded_subtitles(video_path: &Path) -> Vec<LoadedSubtitle> {
     let Ok(mut file) = fs::File::open(video_path) else {
         return Vec::new();
     };
-    let mut magic = [0_u8; 4];
-    if file.read_exact(&mut magic).is_err() {
+    let mut header = [0_u8; 8];
+    if file.read_exact(&mut header).is_err() {
         return Vec::new();
     }
     let mut reader = std::io::BufReader::new(file);
-    if magic == [0x1A, 0x45, 0xDF, 0xA3] {
+    if header[..4] == [0x1A, 0x45, 0xDF, 0xA3] {
         mkv::extract_from_reader(&mut reader).unwrap_or_default()
-    } else {
+    } else if ISOBMFF_TOP_BOXES.iter().any(|kind| header[4..8] == *kind) {
         mp4::extract_from_reader(&mut reader).unwrap_or_default()
+    } else {
+        Vec::new()
     }
 }
 
@@ -450,5 +456,29 @@ Dialogue: 0,0:00:05.00,0:00:07.00,Default,,0,0,0,,{\\p1}m 0 0 l 5 5{\\p0}
         assert_eq!(found[0].language, None);
         assert_eq!(found[1].language.as_deref(), Some("en"));
         assert_eq!(found[2].language.as_deref(), Some("uk"));
+    }
+
+    #[test]
+    fn extract_embedded_subtitles_ignores_non_mkv_mp4_containers() {
+        let dir = tempfile::tempdir().unwrap();
+        for (name, bytes) in [
+            ("clip.avi", b"RIFF\x24\x00\x00\x00AVI LIST".as_slice()),
+            (
+                "stream.ts",
+                &[0x47, 0x40, 0x00, 0x10, 0x00, 0x00, 0xB0, 0x0D],
+            ),
+            ("video.flv", b"FLV\x01\x05\x00\x00\x00\x09"),
+            (
+                "movie.mpg",
+                &[0x00, 0x00, 0x01, 0xBA, 0x44, 0x00, 0x04, 0x00],
+            ),
+        ] {
+            let path = dir.path().join(name);
+            fs::write(&path, bytes).unwrap();
+            assert!(
+                extract_embedded_subtitles(&path).is_empty(),
+                "unexpected embedded subtitles extracted from {name}"
+            );
+        }
     }
 }

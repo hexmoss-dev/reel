@@ -1,6 +1,14 @@
 use std::{
     fs,
+    io::{self, BufRead, BufReader, Write},
+    net::{TcpListener, TcpStream},
     path::{Path, PathBuf},
+    process::Command,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    thread::{self, JoinHandle},
     time::Duration,
 };
 
@@ -263,9 +271,7 @@ fn build_tx3g_trak(track_id: u32, lang: [u8; 3], size: u32, offset: u32) -> Vec<
     mp4_box(*b"trak", &[tkhd(track_id, 0, 0), mdia].concat())
 }
 
-fn write_test_mp4(dir: &Path, name: &str) -> PathBuf {
-    let width = 64;
-    let height = 64;
+fn encode_test_h264(width: u32, height: u32) -> (Vec<u8>, Vec<u8>, Vec<u8>, Vec<u32>) {
     let mut encoder = LiveVideoEncoder::open(LiveEncoderConfig {
         codec: VideoCodec::H264,
         width,
@@ -300,26 +306,10 @@ fn write_test_mp4(dir: &Path, name: &str) -> PathBuf {
         }
         video_sizes.push((video_payload.len() - start_len) as u32);
     }
+    (sps, pps, video_payload, video_sizes)
+}
 
-    let opus_silence = [0xF8_u8, 0xFF, 0xFE];
-    let sub_text = b"Embedded caption";
-    let mut sub_sample = Vec::new();
-    sub_sample.extend_from_slice(&(sub_text.len() as u16).to_be_bytes());
-    sub_sample.extend_from_slice(sub_text);
-
-    let ftyp = mp4_box(*b"ftyp", b"isom\0\0\0\x01isomavc1");
-    let video_offset = (ftyp.len() + 8) as u32;
-    let audio1_offset = video_offset + video_payload.len() as u32;
-    let audio2_offset = audio1_offset + opus_silence.len() as u32;
-    let sub_offset = audio2_offset + opus_silence.len() as u32;
-
-    let mut mdat_body = Vec::new();
-    mdat_body.extend_from_slice(&video_payload);
-    mdat_body.extend_from_slice(&opus_silence);
-    mdat_body.extend_from_slice(&opus_silence);
-    mdat_body.extend_from_slice(&sub_sample);
-    let mdat = mp4_box(*b"mdat", &mdat_body);
-
+fn build_mvhd(next_track_id: u32) -> Vec<u8> {
     let mut mvhd = vec![0_u8; 8];
     mvhd.extend_from_slice(&1_000_u32.to_be_bytes());
     mvhd.extend_from_slice(&3_000_u32.to_be_bytes());
@@ -330,22 +320,71 @@ fn write_test_mp4(dir: &Path, name: &str) -> PathBuf {
         mvhd.extend_from_slice(&entry.to_be_bytes());
     }
     mvhd.extend_from_slice(&[0_u8; 24]);
-    mvhd.extend_from_slice(&5_u32.to_be_bytes());
+    mvhd.extend_from_slice(&next_track_id.to_be_bytes());
+    full_box(*b"mvhd", 0, 0, &mvhd)
+}
 
-    let moov = mp4_box(
-        *b"moov",
-        &[
-            full_box(*b"mvhd", 0, 0, &mvhd),
-            build_video_trak(width, height, &sps, &pps, &video_sizes, video_offset),
-            build_opus_trak(2, *b"eng", opus_silence.len() as u32, audio1_offset),
-            build_opus_trak(3, *b"ukr", opus_silence.len() as u32, audio2_offset),
-            build_tx3g_trak(4, *b"eng", sub_sample.len() as u32, sub_offset),
-        ]
-        .concat(),
-    );
+fn build_test_mp4_bytes(
+    video: Option<(u32, u32)>,
+    audio_langs: &[[u8; 3]],
+    include_sub: bool,
+) -> Vec<u8> {
+    let opus_silence = [0xF8_u8, 0xFF, 0xFE];
+    let ftyp = mp4_box(*b"ftyp", b"isom\0\0\0\x01isomavc1");
+    let base_offset = (ftyp.len() + 8) as u32;
+    let mut mdat_body = Vec::new();
+    let mut traks = Vec::new();
+    let mut next_track_id = 1_u32;
 
+    if let Some((width, height)) = video {
+        let (sps, pps, video_payload, video_sizes) = encode_test_h264(width, height);
+        let offset = base_offset + mdat_body.len() as u32;
+        mdat_body.extend_from_slice(&video_payload);
+        traks.push(build_video_trak(
+            width,
+            height,
+            &sps,
+            &pps,
+            &video_sizes,
+            offset,
+        ));
+        next_track_id += 1;
+    }
+    for &lang in audio_langs {
+        let offset = base_offset + mdat_body.len() as u32;
+        mdat_body.extend_from_slice(&opus_silence);
+        traks.push(build_opus_trak(
+            next_track_id,
+            lang,
+            opus_silence.len() as u32,
+            offset,
+        ));
+        next_track_id += 1;
+    }
+    if include_sub {
+        let sub_text = b"Embedded caption";
+        let sub_sample = [&(sub_text.len() as u16).to_be_bytes()[..], sub_text].concat();
+        let offset = base_offset + mdat_body.len() as u32;
+        mdat_body.extend_from_slice(&sub_sample);
+        traks.push(build_tx3g_trak(
+            next_track_id,
+            *b"eng",
+            sub_sample.len() as u32,
+            offset,
+        ));
+        next_track_id += 1;
+    }
+
+    let mdat = mp4_box(*b"mdat", &mdat_body);
+    let mut moov_children = vec![build_mvhd(next_track_id)];
+    moov_children.extend(traks);
+    [ftyp, mdat, mp4_box(*b"moov", &moov_children.concat())].concat()
+}
+
+fn write_test_mp4(dir: &Path, name: &str) -> PathBuf {
+    let bytes = build_test_mp4_bytes(Some((64, 64)), &[*b"eng", *b"ukr"], true);
     let path = dir.join(name);
-    fs::write(&path, [ftyp, mdat, moov].concat()).unwrap();
+    fs::write(&path, bytes).unwrap();
     path
 }
 
@@ -1273,4 +1312,380 @@ fn dropping_empty_or_non_video_folder_shows_toast_and_preserves_state() {
         _ => false,
     }));
     assert_eq!(driver.with(|reel| reel.state.recents.len()), 1);
+}
+
+struct RangeServer {
+    base_url: String,
+    addr: std::net::SocketAddr,
+    stop: Arc<AtomicBool>,
+    handle: Option<JoinHandle<()>>,
+}
+
+impl RangeServer {
+    fn start(files: Vec<(String, Vec<u8>)>) -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+        let addr = listener.local_addr().expect("local addr");
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_flag = Arc::clone(&stop);
+        let shared = Arc::new(files);
+        let handle = thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                if stop_flag.load(Ordering::Acquire) {
+                    break;
+                }
+                let shared = Arc::clone(&shared);
+                thread::spawn(move || serve_http_range(stream, &shared));
+            }
+        });
+        Self {
+            base_url: format!("http://{addr}"),
+            addr,
+            stop,
+            handle: Some(handle),
+        }
+    }
+}
+
+impl Drop for RangeServer {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Release);
+        let _ = TcpStream::connect(self.addr);
+        if let Some(handle) = self.handle.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
+fn parse_range_start(reader: &mut BufReader<&TcpStream>) -> Option<u64> {
+    let mut range_start = None;
+    loop {
+        let mut line = String::new();
+        if reader.read_line(&mut line).is_err() || line.trim().is_empty() {
+            return range_start;
+        }
+        if let Some((name, value)) = line.split_once(':')
+            && name.trim().eq_ignore_ascii_case("range")
+            && let Some(spec) = value.trim().strip_prefix("bytes=")
+            && let Some((start, _)) = spec.split_once('-')
+        {
+            range_start = start.trim().parse().ok();
+        }
+    }
+}
+
+fn serve_http_range(mut stream: TcpStream, files: &[(String, Vec<u8>)]) {
+    let mut reader = BufReader::new(&stream);
+    let mut req_line = String::new();
+    if reader.read_line(&mut req_line).is_err() {
+        return;
+    }
+    let mut parts = req_line.split_whitespace();
+    let method = parts.next().unwrap_or("GET");
+    let path = parts.next().unwrap_or("/");
+    let range_start = parse_range_start(&mut reader);
+    let Some((_, body)) = files.iter().find(|(p, _)| p == path) else {
+        let _ = stream
+            .write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+        return;
+    };
+    let total = body.len() as u64;
+    let send_body = !method.eq_ignore_ascii_case("HEAD");
+    if let Some(start) = range_start {
+        if start >= total {
+            let hdr = format!(
+                "HTTP/1.1 416 Range Not Satisfiable\r\nContent-Range: bytes */{total}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            );
+            let _ = stream.write_all(hdr.as_bytes());
+            return;
+        }
+        let slice = &body[start as usize..];
+        let hdr = format!(
+            "HTTP/1.1 206 Partial Content\r\nAccept-Ranges: bytes\r\nContent-Range: bytes {start}-{}/{total}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            total - 1,
+            slice.len()
+        );
+        let _ = stream.write_all(hdr.as_bytes());
+        if send_body {
+            let _ = stream.write_all(slice);
+        }
+        return;
+    }
+    let hdr = format!(
+        "HTTP/1.1 200 OK\r\nAccept-Ranges: bytes\r\nContent-Length: {total}\r\nConnection: close\r\n\r\n"
+    );
+    let _ = stream.write_all(hdr.as_bytes());
+    if send_body {
+        let _ = stream.write_all(body);
+    }
+}
+
+fn write_ffmpeg_fixture(path: &Path, extra_args: &[&str]) -> bool {
+    let mut cmd = Command::new("ffmpeg");
+    cmd.args(["-y", "-loglevel", "error"])
+        .args(extra_args)
+        .arg(path);
+    match cmd.status() {
+        Ok(status) => {
+            assert!(
+                status.success(),
+                "ffmpeg failed creating {}",
+                path.display()
+            );
+            true
+        }
+        Err(err) if err.kind() == io::ErrorKind::NotFound => false,
+        Err(err) => panic!("failed spawning ffmpeg: {err}"),
+    }
+}
+
+fn split_stream_test_json(base: &str) -> String {
+    format!(
+        r#"{{
+            "title": "Split Quality Test",
+            "formats": [
+                {{
+                    "format_id": "18",
+                    "url": "{base}/360p.mp4",
+                    "ext": "mp4",
+                    "protocol": "https",
+                    "vcodec": "avc1",
+                    "acodec": "opus",
+                    "width": 640,
+                    "height": 360,
+                    "tbr": 700.0
+                }},
+                {{
+                    "format_id": "137",
+                    "url": "{base}/1080p.mp4",
+                    "ext": "mp4",
+                    "protocol": "https",
+                    "vcodec": "avc1",
+                    "acodec": "none",
+                    "width": 1920,
+                    "height": 1080,
+                    "vbr": 4000.0
+                }},
+                {{
+                    "format_id": "140",
+                    "url": "{base}/audio.m4a",
+                    "ext": "m4a",
+                    "protocol": "https",
+                    "vcodec": "none",
+                    "acodec": "opus",
+                    "abr": 128.0
+                }}
+            ]
+        }}"#
+    )
+}
+
+fn wait_for_quality(
+    driver: &mut AppDriver<Reel>,
+    label: &str,
+    quality: usize,
+    size: (u32, u32),
+    audio_tracks: usize,
+) {
+    driver.run_until(label, |d| {
+        d.with(|reel| match &reel.session {
+            Session::Playing(active) => {
+                active.state.active_quality == Some(quality)
+                    && active.state.coded_size == size
+                    && active.state.audio_tracks.len() == audio_tracks
+            }
+            _ => false,
+        })
+    });
+}
+
+#[test]
+fn resolved_split_stream_plays_and_switches_across_mixed_qualities() {
+    let server = RangeServer::start(vec![
+        (
+            "/360p.mp4".to_owned(),
+            build_test_mp4_bytes(Some((64, 64)), &[*b"eng"], false),
+        ),
+        (
+            "/1080p.mp4".to_owned(),
+            build_test_mp4_bytes(Some((96, 64)), &[], false),
+        ),
+        (
+            "/audio.m4a".to_owned(),
+            build_test_mp4_bytes(None, &[*b"eng"], false),
+        ),
+    ]);
+    let resolved = crate::url::parse_yt_dlp_json(&split_stream_test_json(&server.base_url))
+        .expect("parses loopback split json");
+    assert_eq!(resolved.qualities.len(), 2);
+    assert_eq!(resolved.initial_quality, 1);
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut driver = new_driver(dir.path());
+    driver.send(Message::UrlResolved {
+        generation: 0,
+        source: MediaSource::Url {
+            url: "https://video.example.org/watch?v=split".to_owned(),
+        },
+        fallback_error: None,
+        result: Ok(Arc::new(resolved)),
+    });
+    wait_for_quality(&mut driver, "split stream opened", 1, (96, 64), 1);
+    assert_eq!(
+        driver.with(|reel| match &reel.session {
+            Session::Playing(active) => active.state.qualities.len(),
+            _ => 0,
+        }),
+        2
+    );
+
+    driver.send(Message::Video(VideoEvent::SelectQuality(0)));
+    wait_for_quality(&mut driver, "switched to muxed quality", 0, (64, 64), 1);
+
+    driver.send(Message::Video(VideoEvent::SelectQuality(1)));
+    wait_for_quality(
+        &mut driver,
+        "switched back to split quality",
+        1,
+        (96, 64),
+        1,
+    );
+    driver.send(Message::BackToStart);
+}
+
+#[test]
+fn non_mp4_isobmff_local_files_open_through_reel() {
+    let dir = tempfile::tempdir().unwrap();
+    let mov_folder = dir.path().join("mov_clips");
+    fs::create_dir(&mov_folder).unwrap();
+    let mov_path = write_test_mp4(&mov_folder, "camera.mov");
+    fs::write(
+        mov_folder.join("camera.en.srt"),
+        "1\n00:00:00,000 --> 00:00:02,000\nMOV caption\n",
+    )
+    .unwrap();
+    let three_gp = write_test_mp4(dir.path(), "mobile.3gp");
+
+    let mut driver = new_driver(dir.path());
+    driver.send(Message::HandleDroppedSources(vec![MediaSource::File {
+        path: mov_folder,
+    }]));
+    driver.run_until("dropped folder opens .mov with sidecar subtitle", |d| {
+        d.with(|reel| match &reel.session {
+            Session::Playing(active) => {
+                active.source
+                    == MediaSource::File {
+                        path: mov_path.clone(),
+                    }
+                    && active.state.subtitle_tracks.iter().any(|t| t.label == "en")
+            }
+            _ => false,
+        })
+    });
+
+    driver.send(Message::OpenSource(MediaSource::File {
+        path: three_gp.clone(),
+    }));
+    driver.run_until("direct .3gp file opens", |d| {
+        d.with(|reel| match &reel.session {
+            Session::Playing(active) => {
+                active.source
+                    == MediaSource::File {
+                        path: three_gp.clone(),
+                    }
+            }
+            _ => false,
+        })
+    });
+    driver.send(Message::BackToStart);
+}
+
+fn create_fallback_avi_and_ts(dir: &Path) -> Option<(PathBuf, PathBuf, PathBuf)> {
+    let avi_folder = dir.join("avi_clips");
+    fs::create_dir(&avi_folder).unwrap();
+    let avi_path = avi_folder.join("clip.avi");
+    let ts_path = dir.join("stream.ts");
+    let avi_args = [
+        "-f",
+        "lavfi",
+        "-i",
+        "color=c=green:s=80x48:d=0.6:r=25",
+        "-f",
+        "lavfi",
+        "-i",
+        "sine=frequency=440:sample_rate=48000:duration=0.6",
+        "-c:v",
+        "mpeg4",
+        "-c:a",
+        "mp2",
+    ];
+    if !write_ffmpeg_fixture(&avi_path, &avi_args) {
+        return None;
+    }
+    let ts_args = [
+        "-f",
+        "lavfi",
+        "-i",
+        "color=c=blue:s=64x48:d=0.6:r=25",
+        "-f",
+        "lavfi",
+        "-i",
+        "sine=frequency=440:sample_rate=48000:duration=0.6",
+        "-c:v",
+        "libx264",
+        "-pix_fmt",
+        "yuv420p",
+        "-c:a",
+        "aac",
+        "-f",
+        "mpegts",
+    ];
+    assert!(write_ffmpeg_fixture(&ts_path, &ts_args));
+    Some((avi_folder, avi_path, ts_path))
+}
+
+#[test]
+fn fallback_avi_and_ts_local_files_open_through_reel() {
+    if !meridian_media::avformat::available() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let Some((avi_folder, avi_path, ts_path)) = create_fallback_avi_and_ts(dir.path()) else {
+        return;
+    };
+
+    let mut driver = new_driver(dir.path());
+    driver.send(Message::HandleDroppedSources(vec![MediaSource::File {
+        path: avi_folder,
+    }]));
+    driver.run_until("dropped folder opens .avi via fallback", |d| {
+        d.with(|reel| match &reel.session {
+            Session::Playing(active) => {
+                active.source
+                    == MediaSource::File {
+                        path: avi_path.clone(),
+                    }
+                    && active.state.coded_size == (80, 48)
+                    && active.state.audio_tracks.len() == 1
+            }
+            _ => false,
+        })
+    });
+
+    driver.send(Message::OpenSource(MediaSource::File {
+        path: ts_path.clone(),
+    }));
+    driver.run_until("direct .ts file opens via fallback", |d| {
+        d.with(|reel| match &reel.session {
+            Session::Playing(active) => {
+                active.source
+                    == MediaSource::File {
+                        path: ts_path.clone(),
+                    }
+                    && active.state.coded_size == (64, 48)
+                    && active.state.audio_tracks.len() == 1
+            }
+            _ => false,
+        })
+    });
+    driver.send(Message::BackToStart);
 }

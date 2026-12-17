@@ -12,7 +12,7 @@ You can also open a file with `Ctrl+O`, open a URL with `Ctrl+L`, or paste a fil
 
 Dropping a video file, URL, or folder onto the window opens it. Dropping a folder scans it recursively up to 8 levels deep (skipping hidden entries and symlink cycles) and opens the first playable video in natural name order. Dropping a subtitle file (`.srt`, `.vtt`, `.ass`, or `.ssa`) while a video is playing loads it as an active subtitle track.
 
-Video playback decodes H.264, H.265 (including 10-bit), and AV1 in MP4, Matroska, WebM, and HLS streams on the GPU with software fallback, plays audio through PipeWire, inhibits sleep while playing, and publishes session controls over MPRIS2. Web page URLs are resolved off the main thread through `yt-dlp` when installed.
+Video playback decodes H.264, H.265 (including 10-bit), VP8, VP9, and AV1 in MP4, Matroska, WebM, and HLS streams on the GPU with software and runtime container fallback for formats such as AVI, MPEG-TS, FLV, OGV, WMV, and MPEG, plays audio through PipeWire, inhibits sleep while playing, and publishes session controls over MPRIS2. Web page URLs are resolved off the main thread through `yt-dlp` when installed, pairing split high-resolution video and audio streams when no single muxed stream matches.
 
 ## Playback, tracks, and subtitles
 
