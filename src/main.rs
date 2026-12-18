@@ -264,6 +264,38 @@ impl Reel {
         ui::LayoutClass::from_size(self.chrome.window_width, self.chrome.window_height)
     }
 
+    pub(crate) fn controls_held(&self) -> bool {
+        self.chrome.pointer_in_toolbar || self.url_dialog_open
+    }
+
+    fn sync_controls_hold(&mut self) {
+        let held = self.controls_held();
+        if let Session::Playing(active) = &mut self.session {
+            active.player.hold_controls(held);
+            active.controls_visible = active.player.controls_visible();
+        }
+    }
+
+    fn set_pointer_in_toolbar(&mut self, in_toolbar: bool) -> bool {
+        if self.chrome.pointer_in_toolbar == in_toolbar {
+            return false;
+        }
+        let was_held = self.controls_held();
+        self.chrome.pointer_in_toolbar = in_toolbar;
+        if self.controls_held() != was_held {
+            self.sync_controls_hold();
+        }
+        true
+    }
+
+    fn set_url_dialog_open(&mut self, open: bool) {
+        let was_held = self.controls_held();
+        self.url_dialog_open = open;
+        if self.controls_held() != was_held {
+            self.sync_controls_hold();
+        }
+    }
+
     fn apply(&mut self, message: Message) -> bool {
         match message {
             Message::DropHover(hover) => {
@@ -273,9 +305,7 @@ impl Reel {
             }
             Message::StagePointer(at) => {
                 let in_toolbar = at.is_some_and(|(_, y)| y <= self.chrome.toolbar_height.get());
-                let changed = self.chrome.pointer_in_toolbar != in_toolbar;
-                self.chrome.pointer_in_toolbar = in_toolbar;
-                return changed;
+                return self.set_pointer_in_toolbar(in_toolbar);
             }
             Message::OpenSource(source) => {
                 self.chrome.drop_hover = false;
@@ -297,12 +327,12 @@ impl Reel {
             }
             Message::SubtitleFileChosen(result) => return self.on_subtitle_chosen(result),
             Message::ShowUrlDialog => {
-                self.url_dialog_open = true;
+                self.set_url_dialog_open(true);
                 self.url_input.clear();
                 self.sender.focus("url-entry");
             }
             Message::CloseUrlDialog => {
-                self.url_dialog_open = false;
+                self.set_url_dialog_open(false);
             }
             Message::UrlInputChanged(text) => {
                 self.url_input = text;
@@ -705,12 +735,15 @@ impl Reel {
             open.remote_subtitles,
         );
 
+        self.chrome.pointer_in_toolbar = false;
+        if self.controls_held() {
+            player.hold_controls(true);
+        }
         let state = player.state();
         let controls_visible = player.controls_visible();
         let pending_resume =
             (open.resume_at >= Duration::from_secs(MIN_RESUME_SECS)).then_some(open.resume_at);
         let last_rendered_pos_ms = duration_ms(state.position);
-        self.chrome.pointer_in_toolbar = false;
         self.session = Session::Playing(Box::new(ActivePlayback {
             generation: open.generation,
             source: open.source,
@@ -887,7 +920,7 @@ impl Reel {
     }
 
     fn step_rate(&mut self, delta: isize) -> bool {
-        let Session::Playing(active) = &self.session else {
+        let Session::Playing(active) = &mut self.session else {
             return false;
         };
         let current = active.player.rate();
@@ -901,7 +934,10 @@ impl Reel {
             .min(PLAYBACK_RATES.len() - 1);
         let next_rate = PLAYBACK_RATES[next_idx];
         if (next_rate - current).abs() < 0.01 {
-            return false;
+            let was_visible = active.controls_visible;
+            active.player.note_controls_activity();
+            active.controls_visible = active.player.controls_visible();
+            return active.controls_visible != was_visible;
         }
         self.apply_video_event(VideoEvent::SetRate(next_rate))
     }

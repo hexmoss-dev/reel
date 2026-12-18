@@ -271,7 +271,7 @@ fn build_tx3g_trak(track_id: u32, lang: [u8; 3], size: u32, offset: u32) -> Vec<
     mp4_box(*b"trak", &[tkhd(track_id, 0, 0), mdia].concat())
 }
 
-fn encode_test_h264(width: u32, height: u32) -> (Vec<u8>, Vec<u8>, Vec<u8>, Vec<u32>) {
+fn encode_test_h264(width: u32, height: u32, frames: u64) -> (Vec<u8>, Vec<u8>, Vec<u8>, Vec<u32>) {
     let mut encoder = LiveVideoEncoder::open(LiveEncoderConfig {
         codec: VideoCodec::H264,
         width,
@@ -287,7 +287,7 @@ fn encode_test_h264(width: u32, height: u32) -> (Vec<u8>, Vec<u8>, Vec<u8>, Vec<
     let mut video_payload = Vec::new();
     let mut video_sizes = Vec::new();
 
-    for idx in 0..3_u64 {
+    for idx in 0..frames {
         encoder.request_keyframe();
         let frame = encoder
             .encode_rgba(&rgba, (width * 4) as usize, Duration::from_secs(idx))
@@ -309,10 +309,10 @@ fn encode_test_h264(width: u32, height: u32) -> (Vec<u8>, Vec<u8>, Vec<u8>, Vec<
     (sps, pps, video_payload, video_sizes)
 }
 
-fn build_mvhd(next_track_id: u32) -> Vec<u8> {
+fn build_mvhd(next_track_id: u32, duration_ms: u32) -> Vec<u8> {
     let mut mvhd = vec![0_u8; 8];
     mvhd.extend_from_slice(&1_000_u32.to_be_bytes());
-    mvhd.extend_from_slice(&3_000_u32.to_be_bytes());
+    mvhd.extend_from_slice(&duration_ms.to_be_bytes());
     mvhd.extend_from_slice(&0x0001_0000_u32.to_be_bytes());
     mvhd.extend_from_slice(&0x0100_u16.to_be_bytes());
     mvhd.extend_from_slice(&[0_u8; 10]);
@@ -329,6 +329,15 @@ fn build_test_mp4_bytes(
     audio_langs: &[[u8; 3]],
     include_sub: bool,
 ) -> Vec<u8> {
+    build_test_mp4_bytes_with_secs(video, 3, audio_langs, include_sub)
+}
+
+fn build_test_mp4_bytes_with_secs(
+    video: Option<(u32, u32)>,
+    secs: u64,
+    audio_langs: &[[u8; 3]],
+    include_sub: bool,
+) -> Vec<u8> {
     let opus_silence = [0xF8_u8, 0xFF, 0xFE];
     let ftyp = mp4_box(*b"ftyp", b"isom\0\0\0\x01isomavc1");
     let base_offset = (ftyp.len() + 8) as u32;
@@ -337,7 +346,7 @@ fn build_test_mp4_bytes(
     let mut next_track_id = 1_u32;
 
     if let Some((width, height)) = video {
-        let (sps, pps, video_payload, video_sizes) = encode_test_h264(width, height);
+        let (sps, pps, video_payload, video_sizes) = encode_test_h264(width, height, secs);
         let offset = base_offset + mdat_body.len() as u32;
         mdat_body.extend_from_slice(&video_payload);
         traks.push(build_video_trak(
@@ -376,13 +385,20 @@ fn build_test_mp4_bytes(
     }
 
     let mdat = mp4_box(*b"mdat", &mdat_body);
-    let mut moov_children = vec![build_mvhd(next_track_id)];
+    let mut moov_children = vec![build_mvhd(next_track_id, (secs * 1_000) as u32)];
     moov_children.extend(traks);
     [ftyp, mdat, mp4_box(*b"moov", &moov_children.concat())].concat()
 }
 
 fn write_test_mp4(dir: &Path, name: &str) -> PathBuf {
     let bytes = build_test_mp4_bytes(Some((64, 64)), &[*b"eng", *b"ukr"], true);
+    let path = dir.join(name);
+    fs::write(&path, bytes).unwrap();
+    path
+}
+
+fn write_long_test_mp4(dir: &Path, name: &str, secs: u64) -> PathBuf {
+    let bytes = build_test_mp4_bytes_with_secs(Some((64, 64)), secs, &[], false);
     let path = dir.join(name);
     fs::write(&path, bytes).unwrap();
     path
@@ -1710,4 +1726,94 @@ fn mpris_raise_message_requests_window_activation() {
     ));
     driver.settle();
     assert_eq!(driver.raised_count(), 3);
+}
+
+fn wait_controls_hidden(driver: &mut AppDriver<Reel>, label: &str) {
+    driver.run_until(label, |d| {
+        d.with(|reel| {
+            matches!(
+                &reel.session,
+                Session::Playing(active)
+                    if !active.controls_visible && !active.player.controls_visible()
+            )
+        })
+    });
+}
+
+fn playing_controls_visible(driver: &AppDriver<Reel>) -> bool {
+    driver.with(|reel| {
+        matches!(
+            &reel.session,
+            Session::Playing(active)
+                if active.controls_visible && active.player.controls_visible()
+        )
+    })
+}
+
+#[test]
+fn toolbar_hover_and_url_dialog_hold_and_reveal_transport_controls() {
+    let dir = tempfile::tempdir().unwrap();
+    let video = write_long_test_mp4(dir.path(), "hold.mp4", 10);
+    let mut driver = new_driver(dir.path());
+
+    driver.send(Message::OpenSource(MediaSource::File { path: video }));
+    driver.run_until("video playing", |d| {
+        d.with(|reel| matches!(&reel.session, Session::Playing(active) if active.state.playing))
+    });
+    wait_controls_hidden(&mut driver, "controls auto-hide during playback");
+
+    driver.send(Message::StagePointer(Some((120.0, 20.0))));
+    assert!(driver.with(Reel::controls_held));
+    assert!(playing_controls_visible(&driver));
+    assert!(driver.shows("Pause"), "{:?}", driver.texts());
+
+    driver.send(Message::ShowUrlDialog);
+    driver.send(Message::StagePointer(Some((120.0, 240.0))));
+    assert!(driver.with(|reel| reel.controls_held() && !reel.chrome.pointer_in_toolbar));
+    assert!(playing_controls_visible(&driver));
+
+    driver.send(Message::CloseUrlDialog);
+    assert!(!driver.with(Reel::controls_held));
+    driver.send(Message::BackToStart);
+}
+
+#[test]
+fn url_dialog_reveals_hidden_controls_during_playback() {
+    let dir = tempfile::tempdir().unwrap();
+    let video = write_long_test_mp4(dir.path(), "dialog-hold.mp4", 10);
+    let mut driver = new_driver(dir.path());
+
+    driver.send(Message::OpenSource(MediaSource::File { path: video }));
+    wait_controls_hidden(&mut driver, "controls auto-hide during playback");
+
+    driver.send(Message::ShowUrlDialog);
+    assert!(driver.with(Reel::controls_held));
+    assert!(playing_controls_visible(&driver));
+    driver.send(Message::CloseUrlDialog);
+    driver.send(Message::BackToStart);
+}
+
+#[test]
+fn clamped_rate_shortcut_reveals_hidden_controls() {
+    let dir = tempfile::tempdir().unwrap();
+    let video = write_long_test_mp4(dir.path(), "rate-activity.mp4", 10);
+    let mut driver = new_driver(dir.path());
+
+    driver.send(Message::OpenSource(MediaSource::File { path: video }));
+    driver.run_until("video playing", |d| {
+        d.with(|reel| matches!(&reel.session, Session::Playing(active) if active.state.playing))
+    });
+    driver.send(Message::Video(VideoEvent::SetRate(2.0)));
+    wait_controls_hidden(&mut driver, "controls auto-hide at max rate");
+
+    driver.shortcut("bracketright");
+    assert!(playing_controls_visible(&driver));
+    assert!(driver.with(|reel| {
+        matches!(
+            &reel.session,
+            Session::Playing(active) if (active.player.rate() - 2.0).abs() < 0.01
+        )
+    }));
+    assert!(driver.shows("2x"), "{:?}", driver.texts());
+    driver.send(Message::BackToStart);
 }
