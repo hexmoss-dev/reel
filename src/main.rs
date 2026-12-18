@@ -144,6 +144,7 @@ pub enum Message {
     RemoveRecent(MediaSource),
     ClearRecents,
     WindowChanged(WindowGeometry),
+    Raise,
     CloseRequested,
 }
 
@@ -384,6 +385,10 @@ impl Reel {
                     self.chrome.window_height = geometry.height;
                 }
                 return self.chrome.fullscreen != prev_fullscreen || self.layout() != prev_layout;
+            }
+            Message::Raise => {
+                self.sender.raise();
+                return false;
             }
             Message::CloseRequested => {
                 self.save_active_progress_sync();
@@ -686,6 +691,10 @@ impl Reel {
         }
         if self.mpris_enabled {
             player.enable_mpris(mpris_identity(ID));
+            let raise_sender = self.sender.map(|()| Message::Raise).remote();
+            player.set_mpris_raise(move || {
+                let _ = raise_sender.send(());
+            });
             player.set_metadata(VideoMetadata::new().title(open.title.clone()));
         }
         player.play();
