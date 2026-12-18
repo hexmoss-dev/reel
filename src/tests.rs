@@ -1689,3 +1689,25 @@ fn fallback_avi_and_ts_local_files_open_through_reel() {
     });
     driver.send(Message::BackToStart);
 }
+
+#[test]
+fn mpris_raise_message_requests_window_activation() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut driver = new_driver(dir.path());
+    assert_eq!(driver.raised_count(), 0);
+
+    driver.send(Message::Raise);
+    assert_eq!(driver.raised_count(), 1);
+
+    let remote = driver.sender().map(|()| Message::Raise).remote();
+    assert!(remote.send(()));
+    driver.run_until("remote Raise raises window", |d| d.raised_count() == 2);
+
+    let mut app = Reel::new(driver.sender(), dir.path().join("raise-state.json"), false);
+    assert!(!meridian_toolkit::App::update_changed(
+        &mut app,
+        Message::Raise,
+    ));
+    driver.settle();
+    assert_eq!(driver.raised_count(), 3);
+}
