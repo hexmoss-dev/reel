@@ -691,43 +691,13 @@ impl Reel {
         let player = match result {
             Ok(player) => player,
             Err(message) => {
-                if !open.tried_yt_dlp
-                    && let MediaSource::Url { url } = &open.source
-                {
-                    let url_owned = url.clone();
-                    self.start_yt_dlp_resolution(
-                        open.generation,
-                        open.source,
-                        url_owned,
-                        open.title,
-                        Some(message),
-                    );
-                    return true;
-                }
-                self.session = Session::Error {
-                    source: open.source,
-                    title: open.title,
-                    message,
-                };
+                self.on_player_open_failed(open, message);
                 return true;
             }
         };
         self.state.record_open(&open.source, &open.title);
         self.save_state_async();
-        player.set_volume(self.state.volume);
-        player.set_muted(self.state.muted);
-        if open.source.as_path().is_some() && open.resume_at > Duration::ZERO {
-            player.seek(open.resume_at);
-        }
-        if self.mpris_enabled {
-            player.enable_mpris(mpris_identity(ID));
-            let raise_sender = self.sender.map(|()| Message::Raise).remote();
-            player.set_mpris_raise(move || {
-                let _ = raise_sender.send(());
-            });
-            player.set_metadata(VideoMetadata::new().title(open.title.clone()));
-        }
-        player.play();
+        self.configure_opened_player(&player, &open);
         self.spawn_subtitles_for_source(
             open.generation,
             &open.source,
@@ -735,10 +705,6 @@ impl Reel {
             open.remote_subtitles,
         );
 
-        self.chrome.pointer_in_toolbar = false;
-        if self.controls_held() {
-            player.hold_controls(true);
-        }
         let state = player.state();
         let controls_visible = player.controls_visible();
         let pending_resume =
@@ -760,6 +726,48 @@ impl Reel {
             self.load_external_subtitle_paths(pending_subtitles);
         }
         true
+    }
+
+    fn on_player_open_failed(&mut self, open: OpenRequest, message: String) {
+        if !open.tried_yt_dlp
+            && let MediaSource::Url { url } = &open.source
+        {
+            let url_owned = url.clone();
+            self.start_yt_dlp_resolution(
+                open.generation,
+                open.source,
+                url_owned,
+                open.title,
+                Some(message),
+            );
+            return;
+        }
+        self.session = Session::Error {
+            source: open.source,
+            title: open.title,
+            message,
+        };
+    }
+
+    fn configure_opened_player(&mut self, player: &VideoPlayer, open: &OpenRequest) {
+        player.set_volume(self.state.volume);
+        player.set_muted(self.state.muted);
+        if open.source.as_path().is_some() && open.resume_at > Duration::ZERO {
+            player.seek(open.resume_at);
+        }
+        if self.mpris_enabled {
+            player.enable_mpris(mpris_identity(ID));
+            let raise_sender = self.sender.map(|()| Message::Raise).remote();
+            player.set_mpris_raise(move || {
+                let _ = raise_sender.send(());
+            });
+            player.set_metadata(VideoMetadata::new().title(open.title.clone()));
+        }
+        self.chrome.pointer_in_toolbar = false;
+        if self.controls_held() {
+            player.hold_controls(true);
+        }
+        player.play();
     }
 
     fn spawn_subtitles_for_source(
