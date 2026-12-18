@@ -621,7 +621,7 @@ fn playing_page(
     active: &ActivePlayback,
     layout: LayoutClass,
 ) -> Page<Message> {
-    let chrome_hidden = !active.controls_visible && !reel.chrome.pointer_in_toolbar;
+    let chrome_hidden = !active.controls_visible && !reel.controls_held();
     let error_card = active
         .state
         .error
