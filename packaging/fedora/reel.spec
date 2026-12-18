@@ -7,7 +7,7 @@
 
 Name:           reel
 # The release workflow and Copr set Version to the tag they build.
-Version:        0.2.0
+Version:        0.2.1
 Release:        1%{?dist}
 Summary:        Watch videos
 
@@ -141,6 +141,10 @@ test -x %{buildroot}%{_bindir}/reel
 %{_datadir}/icons/hicolor/symbolic/apps/%{app_id}-symbolic.svg
 
 %changelog
+* Fri Dec 18 2026 sachesi <xsachesi@pm.me> - 0.2.1-1
+- Release 0.2.1 against meridian-toolkit and meridian-media 0.6.1 crates
+- Handle MPRIS Raise requests and keep playback controls visible while hovering the toolbar or opening URLs
+
 * Thu Dec 17 2026 sachesi <xsachesi@pm.me> - 0.2.0-1
 - Release 0.2.0 with split yt-dlp stream pairing, broader video container support, and Meridian 0.6.0 crates
 

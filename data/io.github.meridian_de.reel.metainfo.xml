@@ -63,6 +63,12 @@
     </screenshot>
   </screenshots>
   <releases>
+    <release version="0.2.1" date="2026-12-18">
+      <description>
+        <p>MPRIS clients can raise the Reel window, and playback controls stay visible while hovering the toolbar or opening the URL dialog on meridian-toolkit and meridian-media 0.6.1.</p>
+        <p xml:lang="uk">Клієнти MPRIS можуть виводити вікно Reel на передній план, а елементи керування відтворенням залишаються видимими під час наведення на панель інструментів або відкриття діалогу URL на базі meridian-toolkit і meridian-media 0.6.1.</p>
+      </description>
+    </release>
     <release version="0.2.0" date="2026-12-17">
       <description>
         <p>Web links resolved through yt-dlp pair separate high-resolution video and audio streams when no single muxed stream matches, while skipping unplayable DASH manifests and audio-only HLS playlists.</p>
