@@ -39,6 +39,6 @@ Building requires Rust 1.92 or newer, `just`, `gcc`, `clang-devel`, `cmake`, and
 - [Using Reel](docs/usage.md)
 - [Contributing](CONTRIBUTING.md)
 
-The interface is available in English and Ukrainian.
+The interface is available in English, Russian, and Ukrainian.
 
 Reel is free software under the GNU General Public License, version 3 or later; see [LICENSE](LICENSE).

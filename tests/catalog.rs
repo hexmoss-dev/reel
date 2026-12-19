@@ -1,4 +1,4 @@
-//! Verifies catalog integrity across English and Ukrainian Fluent files,
+//! Verifies catalog integrity across English, Russian, and Ukrainian Fluent files,
 //! source `tr!` call parity, and live plural resolution via `meridian-i18n`.
 
 use std::{
@@ -72,6 +72,10 @@ fn translations_have_exact_key_and_variable_parity() {
     }
 
     assert!(
+        checked.contains("ru"),
+        "expected Russian catalog in locale/ru/"
+    );
+    assert!(
         checked.contains("uk"),
         "expected Ukrainian catalog in locale/uk/"
     );
@@ -86,7 +90,7 @@ fn plural_resolution_via_meridian_i18n() {
     }
 
     let exe = env::current_exe().expect("test executable path");
-    for (lang, posix) in [("en-US", "C"), ("uk", "uk_UA.UTF-8")] {
+    for (lang, posix) in [("en-US", "C"), ("ru", "ru_RU.UTF-8"), ("uk", "uk_UA.UTF-8")] {
         let output = Command::new(&exe)
             .args([
                 "--exact",
@@ -142,6 +146,15 @@ fn assert_plurals_for(lang: &str) {
             assert_eq!(tr!(@ catalog, "recent-count", count = 0_usize), "0 items");
             assert_eq!(tr!(@ catalog, "recent-count", count = 1_usize), "1 item");
             assert_eq!(tr!(@ catalog, "recent-count", count = 2_usize), "2 items");
+        }
+        "ru" => {
+            assert_eq!(tr!(@ catalog, "recent-count", count = 1_usize), "1 запись");
+            assert_eq!(tr!(@ catalog, "recent-count", count = 2_usize), "2 записи");
+            assert_eq!(tr!(@ catalog, "recent-count", count = 5_usize), "5 записей");
+            assert_eq!(
+                tr!(@ catalog, "recent-count", count = 22_usize),
+                "22 записи"
+            );
         }
         "uk" => {
             assert_eq!(tr!(@ catalog, "recent-count", count = 1_usize), "1 запис");
