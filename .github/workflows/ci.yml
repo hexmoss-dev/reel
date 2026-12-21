@@ -87,7 +87,7 @@ jobs:
     name: Release
     needs: [check, test, deny]
     if: startsWith(github.ref, 'refs/tags/v')
-    uses: ./.github/workflows/release.yml # zizmor: ignore[self-repository] keep standard local workflow path
+    uses: $/.github/workflows/release.yml
     permissions:
       contents: write
 
@@ -96,9 +96,8 @@ jobs:
     # After the release, whose files the build downloads.
     needs: release
     if: startsWith(github.ref, 'refs/tags/v')
-    uses: ./.github/workflows/copr.yml # zizmor: ignore[self-repository] keep standard local workflow path
+    uses: $/.github/workflows/copr.yml
     permissions:
       contents: read
-    # A called workflow sees no secrets, its environment's included, unless the
-    # caller passes them on.
-    secrets: inherit # zizmor: ignore[secrets-inherit] required for the copr environment secret
+    secrets:
+      COPR_WEBHOOK: ${{ secrets.COPR_WEBHOOK }}
