@@ -5,7 +5,8 @@
 use std::time::Duration;
 
 use meridian_toolkit::{
-    DIALOG_RADIUS, paint, prelude::*, progress, style, surface::WidgetMaterial, video::video_player,
+    DIALOG_RADIUS, paint, prelude::*, progress, style, surface::WidgetMaterial, toolbar_height,
+    video::video_player,
 };
 
 use crate::{
@@ -123,13 +124,15 @@ pub fn open_url_dialog(url_input: &str) -> View<Message> {
 }
 
 fn start_page(reel: &Reel, cx: &Context, layout: LayoutClass) -> Page<Message> {
+    let top_inset = toolbar_height(cx.style().corner_scale);
     let inner = if reel.state.recents.is_empty() {
-        empty_start_view(layout)
+        empty_start_view(layout, top_inset)
     } else {
-        recents_start_view(&reel.state.recents, layout)
+        recents_start_view(&reel.state.recents, layout, top_inset)
     };
     let wrapped = wrap_drop_target(inner, reel.chrome.drop_hover, cx);
     Page::new(wrapped)
+        .under_toolbar()
         .key("start")
         .action(
             icon_button("document-open-symbolic", tr!("action-open-file"))
@@ -141,7 +144,7 @@ fn start_page(reel: &Reel, cx: &Context, layout: LayoutClass) -> Page<Message> {
         )
 }
 
-fn empty_start_view(layout: LayoutClass) -> View<Message> {
+fn empty_start_view(layout: LayoutClass, top_inset: f32) -> View<Message> {
     let open_file = button(tr!("action-open-file"))
         .icon("document-open-symbolic")
         .suggested()
@@ -186,10 +189,17 @@ fn empty_start_view(layout: LayoutClass) -> View<Message> {
     .align(Align::Fill, Align::Center)
     .margin(Insets::xy(20.0, if layout.short { 16.0 } else { 28.0 }));
 
-    scroll(Axis::Down, body).expand().into()
+    scroll(Axis::Down, body)
+        .scroll_insets(top_inset, 0.0)
+        .expand()
+        .into()
 }
 
-fn recents_start_view(recents: &[RecentItem], layout: LayoutClass) -> View<Message> {
+fn recents_start_view(
+    recents: &[RecentItem],
+    layout: LayoutClass,
+    top_inset: f32,
+) -> View<Message> {
     let spotlight = recents
         .first()
         .filter(|item| item.resume_position().is_some());
@@ -238,7 +248,10 @@ fn recents_start_view(recents: &[RecentItem], layout: LayoutClass) -> View<Messa
         .clamp(max_w, 340.0)
         .margin(margin);
 
-    scroll(Axis::Down, body).expand().into()
+    scroll(Axis::Down, body)
+        .scroll_insets(top_inset, 0.0)
+        .expand()
+        .into()
 }
 
 fn quick_actions_row(layout: LayoutClass, primary_open: bool) -> View<Message> {
@@ -605,11 +618,15 @@ fn error_page(
     .align(Align::Center, Align::Center)
     .center();
 
+    let top_inset = toolbar_height(cx.style().corner_scale);
     Page::new(wrap_drop_target(
-        scroll(Axis::Down, content).expand(),
+        scroll(Axis::Down, content)
+            .scroll_insets(top_inset, 0.0)
+            .expand(),
         reel.chrome.drop_hover,
         cx,
     ))
+    .under_toolbar()
     .key("error")
     .title(title.to_owned())
     .back(Message::BackToStart)
