@@ -7,7 +7,7 @@
 
 Name:           reel
 # The release workflow and Copr set Version to the tag they build.
-Version:        0.2.1
+Version:        0.3.0
 Release:        1%{?dist}
 Summary:        Watch videos
 
@@ -141,6 +141,10 @@ test -x %{buildroot}%{_bindir}/reel
 %{_datadir}/icons/hicolor/symbolic/apps/%{app_id}-symbolic.svg
 
 %changelog
+* Tue Dec 22 2026 sachesi <xsachesi@pm.me> - 0.3.0-1
+- Release 0.3.0 against meridian-toolkit and meridian-media 0.7.0 crates
+- Scroll start and error pages beneath the floating toolbar, add Russian catalog, and redraw icon in sculpted satin
+
 * Fri Dec 18 2026 sachesi <xsachesi@pm.me> - 0.2.1-1
 - Release 0.2.1 against meridian-toolkit and meridian-media 0.6.1 crates
 - Handle MPRIS Raise requests and keep playback controls visible while hovering the toolbar or opening URLs
