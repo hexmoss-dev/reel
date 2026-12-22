@@ -74,6 +74,13 @@
     </screenshot>
   </screenshots>
   <releases>
+    <release version="0.3.0" date="2026-12-22">
+      <description>
+        <p>Start and error pages scroll beneath the floating toolbar, the application icon uses sculpted satin styling, and a Russian translation catalog is included on meridian-toolkit and meridian-media 0.7.0.</p>
+        <p xml:lang="uk">Стартова сторінка та сторінка помилки прокручуються під плавучою панеллю інструментів, піктограма програми має скульптурне сатинове оформлення, а російський каталог перекладів додано на базі meridian-toolkit і meridian-media 0.7.0.</p>
+        <p xml:lang="ru">Стартовая страница и страница ошибки прокручиваются под плавающей панелью инструментов, значок приложения выполнен в рельефном сатиновом стиле, а русский каталог переводов добавлен на базе meridian-toolkit и meridian-media 0.7.0.</p>
+      </description>
+    </release>
     <release version="0.2.1" date="2026-12-18">
       <description>
         <p>MPRIS clients can raise the Reel window, and playback controls stay visible while hovering the toolbar or opening the URL dialog on meridian-toolkit and meridian-media 0.6.1.</p>
