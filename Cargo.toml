@@ -5,7 +5,7 @@ edition = "2024"
 rust-version = "1.92"
 license = "GPL-3.0-or-later"
 description = "Video player of the Meridian desktop"
-repository = "https://github.com/meridian-de/reel"
+repository = "https://github.com/hexmoss-dev/reel"
 readme = "README.md"
 
 [[bin]]

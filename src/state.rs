@@ -1,5 +1,5 @@
 //! Recent files and URLs, saved resume timestamps, and JSON state persistence
-//! under `$XDG_STATE_HOME/io.github.meridian_de.reel/state.json`.
+//! under `$XDG_STATE_HOME/org.hexmoss.Reel/state.json`.
 
 use std::{
     fs::{self, File},
@@ -514,7 +514,7 @@ mod tests {
     #[test]
     fn state_persists_recents_resume_and_handles_remove_and_clear() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("io.github.meridian_de.reel/state.json");
+        let path = dir.path().join("org.hexmoss.Reel/state.json");
 
         let file_src = MediaSource::File {
             path: PathBuf::from("/videos/sample.mkv"),

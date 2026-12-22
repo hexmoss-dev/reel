@@ -45,4 +45,4 @@ Video playback decodes H.264, H.265 (including 10-bit), VP8, VP9, and AV1 in MP4
 
 ## State path
 
-Recent files and URLs, saved resume timestamps, and volume are stored in `$XDG_STATE_HOME/io.github.meridian_de.reel/state.json` (defaults to `~/.local/state/io.github.meridian_de.reel/state.json`). Set `RUST_LOG=debug` to enable diagnostic logging on stderr.
+Recent files and URLs, saved resume timestamps, and volume are stored in `$XDG_STATE_HOME/org.hexmoss.Reel/state.json` (defaults to `~/.local/state/org.hexmoss.Reel/state.json`). Set `RUST_LOG=debug` to enable diagnostic logging on stderr.

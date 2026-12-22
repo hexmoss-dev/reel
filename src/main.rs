@@ -34,7 +34,7 @@ use crate::{
     url::{RemoteSubtitle, ResolvedStream, UrlKind, YT_DLP_TIMEOUT},
 };
 
-const ID: &str = "io.github.meridian_de.reel";
+const ID: &str = "org.hexmoss.Reel";
 const PROGRESS_SAVE_INTERVAL: Duration = Duration::from_secs(5);
 const SEEK_TICK_MIN_DELTA_MS: u64 = 250;
 const JUMP_SEEK_STEP: Duration = Duration::from_secs(10);
@@ -63,8 +63,8 @@ fn main() -> ExitCode {
         .name("Reel")
         .version(env!("CARGO_PKG_VERSION"))
         .developer("sachesi")
-        .website("https://github.com/meridian-de/reel")
-        .issues("https://github.com/meridian-de/reel/issues")
+        .website("https://github.com/hexmoss-dev/reel")
+        .issues("https://github.com/hexmoss-dev/reel/issues")
         .license("GPL-3.0-or-later")
         .copyright("© sachesi")
         .comments(tr!("about-summary"))

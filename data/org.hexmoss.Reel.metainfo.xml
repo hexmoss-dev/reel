@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <component type="desktop-application">
-  <id>io.github.meridian_de.reel</id>
+  <id>org.hexmoss.Reel</id>
   <metadata_license>CC0-1.0</metadata_license>
   <project_license>GPL-3.0-or-later</project_license>
   <name>Reel</name>
@@ -28,11 +28,14 @@
       <li xml:lang="uk">Автоматичне приховування панелі керування під час перегляду, повноекранний режим, швидкість від 0.5x до 2x, збереження позиції, керування через MPRIS2 та блокування сну під час відтворення</li>
     </ul>
   </description>
-  <launchable type="desktop-id">io.github.meridian_de.reel.desktop</launchable>
-  <url type="homepage">https://github.com/meridian-de/reel</url>
-  <url type="bugtracker">https://github.com/meridian-de/reel/issues</url>
-  <url type="vcs-browser">https://github.com/meridian-de/reel</url>
-  <developer id="io.github.meridian_de">
+  <launchable type="desktop-id">org.hexmoss.Reel.desktop</launchable>
+  <replaces>
+    <id>io.github.meridian_de.reel</id>
+  </replaces>
+  <url type="homepage">https://github.com/hexmoss-dev/reel</url>
+  <url type="bugtracker">https://github.com/hexmoss-dev/reel/issues</url>
+  <url type="vcs-browser">https://github.com/hexmoss-dev/reel</url>
+  <developer id="org.hexmoss">
     <name>sachesi</name>
     <name xml:lang="ru">sachesi</name>
     <name xml:lang="uk">sachesi</name>
@@ -55,19 +58,19 @@
   </supports>
   <screenshots>
     <screenshot type="default">
-      <image>https://raw.githubusercontent.com/meridian-de/reel/v0.3.0/data/screenshots/playback.png</image>
+      <image>https://raw.githubusercontent.com/hexmoss-dev/reel/v0.3.0/data/screenshots/playback.png</image>
       <caption>Play local videos and streams with subtitles and auto-hiding controls</caption>
       <caption xml:lang="ru">Воспроизведение локальных видео и потоков с субтитрами и автоматически скрываемой панелью управления</caption>
       <caption xml:lang="uk">Відтворення локальних відео та потоків із субтитрами й приховуваною панеллю керування</caption>
     </screenshot>
     <screenshot>
-      <image>https://raw.githubusercontent.com/meridian-de/reel/v0.3.0/data/screenshots/start-page.png</image>
+      <image>https://raw.githubusercontent.com/hexmoss-dev/reel/v0.3.0/data/screenshots/start-page.png</image>
       <caption>Resume recent videos from the start page with saved progress</caption>
       <caption xml:lang="ru">Продолжение просмотра недавних видео со стартовой страницы с сохранённой позицией</caption>
       <caption xml:lang="uk">Продовження перегляду нещодавніх відео зі стартової сторінки</caption>
     </screenshot>
     <screenshot>
-      <image>https://raw.githubusercontent.com/meridian-de/reel/v0.3.0/data/screenshots/open-url.png</image>
+      <image>https://raw.githubusercontent.com/hexmoss-dev/reel/v0.3.0/data/screenshots/open-url.png</image>
       <caption>Open direct video URLs, HLS streams, and web links from the URL dialog</caption>
       <caption xml:lang="ru">Открытие прямых ссылок на видео, потоков HLS и веб-ссылок из диалога URL</caption>
       <caption xml:lang="uk">Відкриття прямих посилань на відео, потоків HLS та вебадрес із діалогу</caption>

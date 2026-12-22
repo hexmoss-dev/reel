@@ -1,6 +1,6 @@
 # Contributing
 
-Bugs and ideas go to the [issue tracker](https://github.com/meridian-de/reel/issues).
+Bugs and ideas go to the [issue tracker](https://github.com/hexmoss-dev/reel/issues).
 
 Before a change goes in:
 
@@ -38,4 +38,4 @@ Warnings go to stderr; set `RUST_LOG=debug` for verbose logging.
 
 ## Localization
 
-User-visible strings go through `tr!` from `src/i18n.rs`, backed by `meridian-i18n` and the Fluent catalogs in `locale/<lang>/reel.ftl`. English (`locale/en-US/reel.ftl`) is compiled into the binary as the fallback; other languages are loaded at runtime from `locale/<lang>/reel.ftl` under the XDG data folders. Pass dynamic values as named variables so translations can reorder them, and pass numeric counts directly so Fluent selects plural forms. Desktop entry and AppStream metadata translations live inline in `data/io.github.meridian_de.reel.desktop` and `data/io.github.meridian_de.reel.metainfo.xml`.
+User-visible strings go through `tr!` from `src/i18n.rs`, backed by `meridian-i18n` and the Fluent catalogs in `locale/<lang>/reel.ftl`. English (`locale/en-US/reel.ftl`) is compiled into the binary as the fallback; other languages are loaded at runtime from `locale/<lang>/reel.ftl` under the XDG data folders. Pass dynamic values as named variables so translations can reorder them, and pass numeric counts directly so Fluent selects plural forms. Desktop entry and AppStream metadata translations live inline in `data/org.hexmoss.Reel.desktop` and `data/org.hexmoss.Reel.metainfo.xml`.

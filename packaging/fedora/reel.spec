@@ -1,7 +1,7 @@
 # Link against Fedora's shared libopus by dropping opusic-sys's bundled default.
 %bcond system_opus 1
 
-%global app_id io.github.meridian_de.reel
+%global app_id org.hexmoss.Reel
 # Line-table debuginfo preserves -debuginfo/-debugsource packages with half the link memory.
 %global rustflags_debuginfo 1
 
@@ -14,7 +14,7 @@ Summary:        Watch videos
 # Own crate: GPL-3.0-or-later.
 # Statically linked dependency breakdown is installed in LICENSE.dependencies.
 License:        (0BSD OR Apache-2.0 OR MIT) AND Apache-2.0 AND (Apache-2.0 OR Apache-2.0 WITH LLVM-exception OR MIT) AND (Apache-2.0 OR GPL-2.0-only) AND (Apache-2.0 OR ISC OR MIT) AND (Apache-2.0 OR MIT) AND (Apache-2.0 OR MIT OR Zlib) AND BSD-2-Clause AND BSD-3-Clause AND GPL-3.0-or-later AND ISC AND MIT AND (MIT OR Unlicense) AND MPL-2.0 AND Unicode-3.0 AND Zlib
-URL:            https://github.com/meridian-de/reel
+URL:            https://github.com/hexmoss-dev/reel
 Source0:        %{url}/archive/refs/tags/v%{version}.tar.gz#/%{name}-%{version}.tar.gz
 # Offline vendored crate sources produced for each tagged release.
 Source1:        %{url}/releases/download/v%{version}/%{name}-%{version}-vendor.tar.xz
