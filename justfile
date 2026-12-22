@@ -10,7 +10,7 @@
 
 set shell := ["bash", "-euo", "pipefail", "-c"]
 
-app_id := "io.github.meridian_de.reel"
+app_id := "org.hexmoss.Reel"
 crate := "reel"
 prefix := env("PREFIX", "/usr/local")
 destdir := env("DESTDIR", "")
@@ -18,7 +18,7 @@ bindir := destdir + prefix + "/bin"
 datadir := destdir + prefix + "/share"
 release := "target/release"
 # The kinds of video Reel opens, as its desktop file lists them.
-mime_types := `sed -n 's/^MimeType=//p' data/io.github.meridian_de.reel.desktop | tr ';' ' '`
+mime_types := `sed -n 's/^MimeType=//p' data/org.hexmoss.Reel.desktop | tr ';' ' '`
 # English is built in; each other language is read from the data folders.
 translations := `(ls locale/*/reel.ftl | grep -v /en-US/ || true) | paste -sd' ' -`
 

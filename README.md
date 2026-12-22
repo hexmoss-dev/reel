@@ -22,7 +22,7 @@ On Fedora, from [Copr](https://copr.fedorainfracloud.org/coprs/sachesi/meridian/
     sudo dnf copr enable sachesi/meridian
     sudo dnf install reel
 
-Vendored source archives and checksums are attached to each [release](https://github.com/meridian-de/reel/releases).
+Vendored source archives and checksums are attached to each [release](https://github.com/hexmoss-dev/reel/releases).
 
 ## Building
 

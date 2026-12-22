@@ -7,7 +7,7 @@ Fedora 44, 45, and Rawhide, from the Copr project [sachesi/meridian](https://cop
     sudo dnf copr enable sachesi/meridian
     sudo dnf install reel
 
-Vendored source archives and checksums are attached to each [release](https://github.com/meridian-de/reel/releases).
+Vendored source archives and checksums are attached to each [release](https://github.com/hexmoss-dev/reel/releases).
 
 ## What you need
 
@@ -43,4 +43,4 @@ To make Reel the default player for all supported video types for the current us
     sudo just uninstall
     just prefix=$HOME/.local uninstall
 
-Recent items, resume positions, and volume stay in `~/.local/state/io.github.meridian_de.reel/state.json`; removing that folder clears them.
+Recent items, resume positions, and volume stay in `~/.local/state/org.hexmoss.Reel/state.json`; removing that folder clears them.
