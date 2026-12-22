@@ -4,20 +4,27 @@
   <metadata_license>CC0-1.0</metadata_license>
   <project_license>GPL-3.0-or-later</project_license>
   <name>Reel</name>
+  <name xml:lang="ru">Reel</name>
   <name xml:lang="uk">Reel</name>
   <summary>Watch videos</summary>
+  <summary xml:lang="ru">Смотрите видео</summary>
   <summary xml:lang="uk">Дивіться відео</summary>
   <description>
     <p>Reel is the video player of the Meridian desktop. Open local video files or network streams, switch audio and subtitle tracks, adjust playback speed, and pick up right where you left off from the start page.</p>
+    <p xml:lang="ru">Reel — видеопроигрыватель рабочего стола Meridian. Открывайте локальные видеофайлы или сетевые потоки, переключайте звуковые дорожки и субтитры, меняйте скорость воспроизведения и продолжайте просмотр с того же места на стартовой странице.</p>
     <p xml:lang="uk">Reel — відеопрогравач робочого столу Meridian. Відкривайте локальні відеофайли або мережеві потоки, перемикайте аудіодоріжки й субтитри, змінюйте швидкість відтворення та продовжуйте перегляд із того самого місця на стартовій сторінці.</p>
     <ul>
       <li>Plays H.264, H.265, and AV1 in MP4, Matroska, WebM, and HLS streams with GPU decoding and software fallback</li>
+      <li xml:lang="ru">Воспроизводит H.264, H.265 и AV1 в контейнерах MP4, Matroska, WebM и потоках HLS с аппаратным декодированием на GPU и программным резервом</li>
       <li xml:lang="uk">Відтворює H.264, H.265 та AV1 у контейнерах MP4, Matroska, WebM і потоках HLS з апаратним декодуванням на GPU та програмним резервом</li>
       <li>Opens files or URLs from the start page, command line, drag-and-drop, or clipboard paste, resolving web video links through yt-dlp when installed</li>
+      <li xml:lang="ru">Открывает файлы и ссылки со стартовой страницы, из командной строки, перетаскиванием или вставкой из буфера обмена, разрешая веб-ссылки через yt-dlp при его наличии</li>
       <li xml:lang="uk">Відкриває файли або посилання зі стартової сторінки, командного рядка, перетягуванням чи вставленням із буфера обміну, розв'язуючи вебпосилання через yt-dlp за його наявності</li>
       <li>Supports sidecar SRT and WebVTT subtitles, embedded text tracks from Matroska and MP4, and ASS subtitles rendered as plain text</li>
+      <li xml:lang="ru">Поддерживает внешние субтитры SRT и WebVTT, встроенные текстовые дорожки из Matroska и MP4, а также субтитры ASS в виде обычного текста</li>
       <li xml:lang="uk">Підтримує зовнішні субтитри SRT і WebVTT, вбудовані текстові доріжки з Matroska й MP4 та субтитри ASS як звичайний текст</li>
       <li>Auto-hiding controls while watching, fullscreen playback, speed presets from 0.5x to 2x, resume positions, MPRIS2 controls, and sleep inhibition during playback</li>
+      <li xml:lang="ru">Автоматическое скрытие панели управления во время просмотра, полноэкранный режим, скорость от 0.5x до 2x, сохранение позиции, управление через MPRIS2 и запрет сна во время воспроизведения</li>
       <li xml:lang="uk">Автоматичне приховування панелі керування під час перегляду, повноекранний режим, швидкість від 0.5x до 2x, збереження позиції, керування через MPRIS2 та блокування сну під час відтворення</li>
     </ul>
   </description>
@@ -27,6 +34,7 @@
   <url type="vcs-browser">https://github.com/meridian-de/reel</url>
   <developer id="io.github.meridian_de">
     <name>sachesi</name>
+    <name xml:lang="ru">sachesi</name>
     <name xml:lang="uk">sachesi</name>
   </developer>
   <branding>
@@ -47,18 +55,21 @@
   </supports>
   <screenshots>
     <screenshot type="default">
-      <image>https://raw.githubusercontent.com/meridian-de/reel/v0.1.0/data/screenshots/playback.png</image>
+      <image>https://raw.githubusercontent.com/meridian-de/reel/v0.3.0/data/screenshots/playback.png</image>
       <caption>Play local videos and streams with subtitles and auto-hiding controls</caption>
+      <caption xml:lang="ru">Воспроизведение локальных видео и потоков с субтитрами и автоматически скрываемой панелью управления</caption>
       <caption xml:lang="uk">Відтворення локальних відео та потоків із субтитрами й приховуваною панеллю керування</caption>
     </screenshot>
     <screenshot>
-      <image>https://raw.githubusercontent.com/meridian-de/reel/v0.1.0/data/screenshots/start-page.png</image>
+      <image>https://raw.githubusercontent.com/meridian-de/reel/v0.3.0/data/screenshots/start-page.png</image>
       <caption>Resume recent videos from the start page with saved progress</caption>
+      <caption xml:lang="ru">Продолжение просмотра недавних видео со стартовой страницы с сохранённой позицией</caption>
       <caption xml:lang="uk">Продовження перегляду нещодавніх відео зі стартової сторінки</caption>
     </screenshot>
     <screenshot>
-      <image>https://raw.githubusercontent.com/meridian-de/reel/v0.1.0/data/screenshots/open-url.png</image>
+      <image>https://raw.githubusercontent.com/meridian-de/reel/v0.3.0/data/screenshots/open-url.png</image>
       <caption>Open direct video URLs, HLS streams, and web links from the URL dialog</caption>
+      <caption xml:lang="ru">Открытие прямых ссылок на видео, потоков HLS и веб-ссылок из диалога URL</caption>
       <caption xml:lang="uk">Відкриття прямих посилань на відео, потоків HLS та вебадрес із діалогу</caption>
     </screenshot>
   </screenshots>
