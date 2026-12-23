@@ -71,7 +71,7 @@ fn main() -> ExitCode {
         .translators(translators);
 
     Program::new(ID)
-        .name("Reel")
+        .name(tr!("app-title"))
         .size(960, 600)
         .min_size(400, 320)
         .about(about)
@@ -1262,7 +1262,7 @@ impl App for Reel {
             .toolbar_height
             .set(toolbar_height(cx.style().corner_scale));
         let window_title = match &self.session {
-            Session::Start => "Reel".to_owned(),
+            Session::Start => tr!("app-title"),
             Session::Loading { title, .. } | Session::Error { title, .. } => {
                 tr!("window-title", title = title.clone())
             }
