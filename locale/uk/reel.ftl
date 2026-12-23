@@ -1,7 +1,8 @@
 about-summary = Дивіться відео
 translator-credits = sachesi
 
-window-title = { $title } — Reel
+app-title = Відеопрогравач
+window-title = { $title } — Відеопрогравач
 
 start-empty-title = Перегляд відео
 start-empty-description = Відкрийте локальний файл, вставте посилання через Ctrl+V або перетягніть відео у це вікно.

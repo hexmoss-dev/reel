@@ -1,7 +1,8 @@
 about-summary = Watch videos
 translator-credits = translator-credits
 
-window-title = { $title } — Reel
+app-title = Video Player
+window-title = { $title } — Video Player
 
 start-empty-title = Watch a Video
 start-empty-description = Open a local file, paste a link with Ctrl+V, or drop a video onto this window.
