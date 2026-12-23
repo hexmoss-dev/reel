@@ -60,9 +60,7 @@ fn main() -> ExitCode {
     };
     let about = About::default()
         .icon(ID)
-        .name("Reel")
         .version(env!("CARGO_PKG_VERSION"))
-        .developer("sachesi")
         .website("https://github.com/hexmoss-dev/reel")
         .issues("https://github.com/hexmoss-dev/reel/issues")
         .license("GPL-3.0-or-later")
