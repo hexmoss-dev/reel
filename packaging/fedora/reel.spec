@@ -7,7 +7,7 @@
 
 Name:           reel
 # The release workflow and Copr set Version to the tag they build.
-Version:        0.4.0
+Version:        0.4.1
 Release:        1%{?dist}
 Summary:        Watch videos
 
@@ -141,6 +141,10 @@ test -x %{buildroot}%{_bindir}/reel
 %{_datadir}/icons/hicolor/symbolic/apps/%{app_id}-symbolic.svg
 
 %changelog
+* Thu Dec 24 2026 sachesi <xsachesi@pm.me> - 0.4.1-1
+- Add Russian translations to the desktop entry
+- Build against meridian-toolkit and meridian-media 0.8.2
+
 * Thu Dec 24 2026 sachesi <xsachesi@pm.me> - 0.4.0-1
 - Switch application ID to org.hexmoss.Reel and show the localized Video Player name
 - Build against meridian-toolkit and meridian-media 0.8.1
