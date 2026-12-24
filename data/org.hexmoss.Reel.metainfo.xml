@@ -77,6 +77,13 @@
     </screenshot>
   </screenshots>
   <releases>
+    <release version="0.4.1" date="2026-12-24">
+      <description>
+        <p>The desktop entry includes Russian translations for application metadata and search keywords, and Video Player builds against meridian-toolkit and meridian-media 0.8.2.</p>
+        <p xml:lang="uk">Файл запуску містить російський переклад метаданих програми та ключових слів пошуку, а Відеоплеєр збирається з meridian-toolkit і meridian-media 0.8.2.</p>
+        <p xml:lang="ru">Файл запуска содержит перевод метаданных приложения и ключевых слов поиска на русский язык, а Видеоплеер собирается с meridian-toolkit и meridian-media 0.8.2.</p>
+      </description>
+    </release>
     <release version="0.4.0" date="2026-12-24">
       <description>
         <p>Video Player switches to org.hexmoss.Reel, shows the localized Video Player name in the desktop entry, window title, and About dialog, and builds against meridian-toolkit and meridian-media 0.8.1.</p>
