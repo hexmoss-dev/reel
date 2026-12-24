@@ -1,6 +1,6 @@
 [package]
 name = "reel"
-version = "0.4.1"
+version = "0.4.2"
 edition = "2024"
 rust-version = "1.92"
 license = "GPL-3.0-or-later"
@@ -13,12 +13,12 @@ name = "reel"
 path = "src/main.rs"
 
 [dependencies]
-meridian-desktop = "0.8.2"
-meridian-dirs = "0.8.2"
-meridian-i18n = "0.8.2"
-meridian-loop = "0.8.2"
-meridian-media = { version = "0.8.2", features = ["video", "audio", "streaming", "symphonia"] }
-meridian-toolkit = { version = "0.8.2", features = ["video", "streaming"] }
+meridian-desktop = "0.8.3"
+meridian-dirs = "0.8.3"
+meridian-i18n = "0.8.3"
+meridian-loop = "0.8.3"
+meridian-media = { version = "0.8.3", features = ["video", "audio", "streaming", "symphonia"] }
+meridian-toolkit = { version = "0.8.3", features = ["video", "streaming"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"
@@ -27,7 +27,7 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 
 [dev-dependencies]
 fluent-syntax = "0.12"
-meridian-toolkit = { version = "0.8.2", features = ["video", "streaming", "testing"] }
+meridian-toolkit = { version = "0.8.3", features = ["video", "streaming", "testing"] }
 tempfile = "3"
 
 [lints.rust]
