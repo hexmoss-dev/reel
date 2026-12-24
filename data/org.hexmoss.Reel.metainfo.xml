@@ -77,6 +77,13 @@
     </screenshot>
   </screenshots>
   <releases>
+    <release version="0.4.0" date="2026-12-24">
+      <description>
+        <p>Video Player switches to org.hexmoss.Reel, shows the localized Video Player name in the desktop entry, window title, and About dialog, and builds against meridian-toolkit and meridian-media 0.8.1.</p>
+        <p xml:lang="uk">Відеоплеєр перейшов на org.hexmoss.Reel, показує локалізовану назву «Відеоплеєр» у файлі запуску, заголовку вікна й вікні «Про програму» та збирається з meridian-toolkit і meridian-media 0.8.1.</p>
+        <p xml:lang="ru">Видеоплеер перешёл на org.hexmoss.Reel, показывает локализованное название «Видеоплеер» в файле запуска, заголовке окна и окне «О приложении» и собирается с meridian-toolkit и meridian-media 0.8.1.</p>
+      </description>
+    </release>
     <release version="0.3.0" date="2026-12-22">
       <description>
         <p>Start and error pages scroll beneath the floating toolbar, the application icon uses sculpted satin styling, and a Russian translation catalog is included on meridian-toolkit and meridian-media 0.7.0.</p>
