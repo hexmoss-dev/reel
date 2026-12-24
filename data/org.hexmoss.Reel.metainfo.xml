@@ -77,6 +77,13 @@
     </screenshot>
   </screenshots>
   <releases>
+    <release version="0.4.2" date="2026-12-24">
+      <description>
+        <p>Video Player builds against meridian-toolkit and meridian-media 0.8.3.</p>
+        <p xml:lang="uk">Відеоплеєр збирається з meridian-toolkit і meridian-media 0.8.3.</p>
+        <p xml:lang="ru">Видеоплеер собирается с meridian-toolkit и meridian-media 0.8.3.</p>
+      </description>
+    </release>
     <release version="0.4.1" date="2026-12-24">
       <description>
         <p>The desktop entry includes Russian translations for application metadata and search keywords, and Video Player builds against meridian-toolkit and meridian-media 0.8.2.</p>
