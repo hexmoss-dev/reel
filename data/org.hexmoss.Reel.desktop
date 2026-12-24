@@ -1,9 +1,12 @@
 [Desktop Entry]
 Name=Video Player
+Name[ru]=Видеопроигрыватель
 Name[uk]=Відеопрогравач
 GenericName=Video Player
+GenericName[ru]=Видеопроигрыватель
 GenericName[uk]=Відеопрогравач
 Comment=Watch videos
+Comment[ru]=Смотрите видео
 Comment[uk]=Дивіться відео
 Exec=reel %U
 Icon=org.hexmoss.Reel
@@ -11,6 +14,7 @@ Terminal=false
 Type=Application
 Categories=AudioVideo;Video;Player;
 Keywords=Reel;Video;Movie;Film;Player;Stream;Subtitles;
+Keywords[ru]=Reel;Video;Movie;Film;Player;Stream;Subtitles;видео;фильм;кино;проигрыватель;субтитры;поток;
 Keywords[uk]=Reel;Video;Movie;Film;Player;відео;фільм;кіно;програвач;субтитри;потік;
 MimeType=video/mp4;video/x-matroska;video/webm;video/quicktime;video/x-m4v;video/mp2t;video/vnd.avi;video/x-msvideo;video/x-flv;video/ogg;video/3gpp;video/x-ms-wmv;video/mpeg;application/vnd.apple.mpegurl;application/x-mpegurl;
 StartupNotify=true
