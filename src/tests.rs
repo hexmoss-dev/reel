@@ -19,7 +19,7 @@ use meridian_toolkit::{
 };
 
 use crate::{
-    ActivePlayback, Message, Reel, Session,
+    app::{ActivePlayback, Message, Reel, Session},
     state::{MediaSource, ReelState},
     targets_to_messages,
 };
@@ -762,7 +762,7 @@ fn failed_open_does_not_record_recent_and_player_state_triggers_redraw() {
 
     let mut app = Reel::new(driver.sender(), dir.path().join("state2.json"), false);
     let controls_visible = player.controls_visible();
-    let last_rendered_pos_ms = crate::duration_ms(current_state.position);
+    let last_rendered_pos_ms = crate::app::duration_ms(current_state.position);
     app.session = Session::Playing(Box::new(ActivePlayback {
         generation,
         source,
