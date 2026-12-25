@@ -22,3 +22,53 @@ fn typed_app_errors_format_and_localize_cleanly() {
         tr!("error-subtitle-worker-stopped")
     );
 }
+
+#[test]
+fn paused_and_ended_updates_do_not_trigger_periodic_progress_saves() {
+    let playing = PlaybackStatus {
+        playing: true,
+        ended: false,
+    };
+    let paused = PlaybackStatus {
+        playing: false,
+        ended: false,
+    };
+    let ended = PlaybackStatus {
+        playing: false,
+        ended: true,
+    };
+    let past_interval = PROGRESS_SAVE_INTERVAL + Duration::from_secs(1);
+
+    assert!(
+        !should_save_progress(paused, paused, past_interval),
+        "paused state updates must not rewrite progress every 5 s"
+    );
+    assert!(
+        !should_save_progress(ended, ended, past_interval),
+        "ended state updates must not rewrite progress every 5 s"
+    );
+    assert!(
+        should_save_progress(playing, paused, Duration::ZERO),
+        "transition to paused must save progress immediately"
+    );
+    assert!(
+        should_save_progress(playing, ended, Duration::ZERO),
+        "transition to ended must save progress immediately"
+    );
+    assert!(
+        should_save_progress(paused, ended, Duration::ZERO),
+        "paused-to-ended transition must save progress immediately"
+    );
+    assert!(
+        !should_save_progress(
+            playing,
+            playing,
+            PROGRESS_SAVE_INTERVAL.saturating_sub(Duration::from_millis(1)),
+        ),
+        "playing updates before the save interval wait"
+    );
+    assert!(
+        should_save_progress(playing, playing, PROGRESS_SAVE_INTERVAL),
+        "playing updates at or past the save interval persist progress"
+    );
+}
