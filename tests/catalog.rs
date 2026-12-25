@@ -146,6 +146,14 @@ fn assert_plurals_for(lang: &str) {
             assert_eq!(tr!(@ catalog, "recent-count", count = 0_usize), "0 items");
             assert_eq!(tr!(@ catalog, "recent-count", count = 1_usize), "1 item");
             assert_eq!(tr!(@ catalog, "recent-count", count = 2_usize), "2 items");
+            assert_eq!(
+                tr!(@ catalog, "dialog-clear-recents-body", count = 1_usize),
+                "Remove 1 recent item and its saved playback position?"
+            );
+            assert_eq!(
+                tr!(@ catalog, "dialog-clear-recents-body", count = 2_usize),
+                "Remove 2 recent items and their saved playback positions?"
+            );
         }
         "ru" => {
             assert_eq!(tr!(@ catalog, "recent-count", count = 1_usize), "1 запись");
@@ -155,6 +163,22 @@ fn assert_plurals_for(lang: &str) {
                 tr!(@ catalog, "recent-count", count = 22_usize),
                 "22 записи"
             );
+            assert_eq!(
+                tr!(@ catalog, "dialog-clear-recents-body", count = 1_usize),
+                "Удалить 1 запись из истории и её сохранённую позицию воспроизведения?"
+            );
+            assert_eq!(
+                tr!(@ catalog, "dialog-clear-recents-body", count = 2_usize),
+                "Удалить 2 записи из истории и их сохранённые позиции воспроизведения?"
+            );
+            assert_eq!(
+                tr!(@ catalog, "dialog-clear-recents-body", count = 5_usize),
+                "Удалить 5 записей из истории и их сохранённые позиции воспроизведения?"
+            );
+            assert_eq!(
+                tr!(@ catalog, "dialog-clear-recents-body", count = 22_usize),
+                "Удалить 22 записи из истории и их сохранённые позиции воспроизведения?"
+            );
         }
         "uk" => {
             assert_eq!(tr!(@ catalog, "recent-count", count = 1_usize), "1 запис");
@@ -163,6 +187,22 @@ fn assert_plurals_for(lang: &str) {
             assert_eq!(
                 tr!(@ catalog, "recent-count", count = 22_usize),
                 "22 записи"
+            );
+            assert_eq!(
+                tr!(@ catalog, "dialog-clear-recents-body", count = 1_usize),
+                "Видалити 1 запис з історії та його збережену позицію відтворення?"
+            );
+            assert_eq!(
+                tr!(@ catalog, "dialog-clear-recents-body", count = 2_usize),
+                "Видалити 2 записи з історії та їхні збережені позиції відтворення?"
+            );
+            assert_eq!(
+                tr!(@ catalog, "dialog-clear-recents-body", count = 5_usize),
+                "Видалити 5 записів з історії та їхні збережені позиції відтворення?"
+            );
+            assert_eq!(
+                tr!(@ catalog, "dialog-clear-recents-body", count = 22_usize),
+                "Видалити 22 записи з історії та їхні збережені позиції відтворення?"
             );
         }
         other => panic!("unexpected locale {other}"),

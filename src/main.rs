@@ -141,6 +141,8 @@ pub enum Message {
     BackToStart,
     RemoveRecent(MediaSource),
     ClearRecents,
+    CancelClearRecents,
+    ConfirmClearRecents,
     WindowChanged(WindowGeometry),
     Raise,
     CloseRequested,
@@ -215,6 +217,7 @@ pub struct Reel {
     pub(crate) chrome: StageChrome,
     pub(crate) url_dialog_open: bool,
     pub(crate) url_input: String,
+    pub(crate) confirm_clear_recents: bool,
     generation: u64,
     drop_generation: u64,
     next_subtitle_task_id: u64,
@@ -244,6 +247,7 @@ impl Reel {
             chrome: StageChrome::default(),
             url_dialog_open: false,
             url_input: String::new(),
+            confirm_clear_recents: false,
             generation: 0,
             drop_generation: 0,
             next_subtitle_task_id: 0,
@@ -263,7 +267,7 @@ impl Reel {
     }
 
     pub(crate) fn controls_held(&self) -> bool {
-        self.chrome.pointer_in_toolbar || self.url_dialog_open
+        self.chrome.pointer_in_toolbar || self.url_dialog_open || self.confirm_clear_recents
     }
 
     fn sync_controls_hold(&mut self) {
@@ -289,6 +293,9 @@ impl Reel {
     fn set_url_dialog_open(&mut self, open: bool) {
         let was_held = self.controls_held();
         self.url_dialog_open = open;
+        if open {
+            self.confirm_clear_recents = false;
+        }
         if self.controls_held() != was_held {
             self.sync_controls_hold();
         }
@@ -392,11 +399,31 @@ impl Reel {
                 if !self.state.remove_recent(&source) {
                     return false;
                 }
+                if self.state.recents.is_empty() {
+                    self.confirm_clear_recents = false;
+                }
                 self.save_state_async();
             }
             Message::ClearRecents => {
-                if self.state.recents.is_empty() {
+                if self.state.recents.is_empty() || self.confirm_clear_recents {
                     return false;
+                }
+                self.set_url_dialog_open(false);
+                self.confirm_clear_recents = true;
+                self.sync_controls_hold();
+            }
+            Message::CancelClearRecents => {
+                if !self.confirm_clear_recents {
+                    return false;
+                }
+                self.confirm_clear_recents = false;
+                self.sync_controls_hold();
+            }
+            Message::ConfirmClearRecents => {
+                self.confirm_clear_recents = false;
+                self.sync_controls_hold();
+                if self.state.recents.is_empty() {
+                    return true;
                 }
                 self.state.clear_recents();
                 self.save_state_async();
@@ -507,6 +534,7 @@ impl Reel {
     }
 
     fn open_source(&mut self, source: MediaSource) {
+        self.confirm_clear_recents = false;
         self.save_active_progress();
         self.stop_active_player();
 
@@ -1276,6 +1304,8 @@ impl App for Reel {
 
         if self.url_dialog_open {
             body = body.over([ui::open_url_dialog(&self.url_input)]);
+        } else if self.confirm_clear_recents && !self.state.recents.is_empty() {
+            body = body.over([ui::clear_recents_alert(self.state.recents.len())]);
         } else {
             body = body
                 .shortcut("<Control>o", Message::ChooseFile)
