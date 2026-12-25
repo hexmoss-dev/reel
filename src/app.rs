@@ -88,7 +88,7 @@ pub enum Message {
         had_empty_folder: bool,
     },
     DropHover(bool),
-    StagePointer(Option<(f32, f32)>),
+    ToolbarHover(bool),
     ChooseFile,
     FileChosen(Result<Vec<PathBuf>, FileChooserError>),
     ChooseSubtitleFile,
@@ -225,6 +225,10 @@ impl Reel {
         }
     }
 
+    pub(crate) fn sender(&self) -> Sender<Message> {
+        self.sender.clone()
+    }
+
     fn apply(&mut self, message: Message) -> bool {
         match message {
             Message::DropHover(hover) => {
@@ -232,8 +236,11 @@ impl Reel {
                 self.chrome.drop_hover = hover;
                 return changed;
             }
-            Message::StagePointer(at) => {
-                let in_toolbar = at.is_some_and(|(_, y)| y <= self.chrome.toolbar_height.get());
+            Message::ToolbarHover(in_toolbar) => {
+                #[cfg(test)]
+                {
+                    self.chrome.pointer_messages += 1;
+                }
                 return self.set_pointer_in_toolbar(in_toolbar);
             }
             Message::OpenSource(source) => {
@@ -545,6 +552,7 @@ impl Reel {
         self.save_active_progress();
         self.stop_active_player();
         self.chrome.pointer_in_toolbar = false;
+        self.chrome.toolbar_hover_sent.set(false);
         self.generation = self.generation.wrapping_add(1);
         self.session = Session::Start;
         if self.chrome.fullscreen {

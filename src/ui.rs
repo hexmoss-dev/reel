@@ -2,7 +2,7 @@
 //! Watching spotlight and recents layout, playing video stage with synchronized
 //! toolbar/controls auto-hide, concentric HIG drop halo, and Open URL dialog.
 
-use std::time::Duration;
+use std::{rc::Rc, time::Duration};
 
 use meridian_toolkit::{
     DIALOG_RADIUS, paint, prelude::*, progress, style, surface::WidgetMaterial, toolbar_height,
@@ -666,7 +666,6 @@ fn playing_page(
         ..error_card,
     ]
     .expand()
-    .on_pointer(Message::StagePointer)
     .on_double_click(Message::ToggleFullscreen)
     .on_double_tap(Message::ToggleFullscreen)
     .cursor(if chrome_hidden {
@@ -708,6 +707,28 @@ fn playing_page(
         .on_press(Message::ChooseSubtitleFile),
     )
     .action(icon_button(fs_icon, fs_label).on_press(Message::ToggleFullscreen))
+    .over([toolbar_hover_sensor(reel)])
+}
+
+fn toolbar_hover_sensor(reel: &Reel) -> View<Message> {
+    let sender = reel.sender();
+    let hovered_state = Rc::clone(&reel.chrome.toolbar_hover_sent);
+    let toolbar_h = reel.chrome.toolbar_height.get();
+    // Placed in the page overlay above both video_player and the toolbar so
+    // pointer motion over the video never emits app messages while hovering the
+    // visible toolbar stays detected without blocking button clicks or dragging.
+    empty()
+        .min_size(0.0, toolbar_h)
+        .align(Align::Fill, Align::Start)
+        .hidden_from_access()
+        .on_pointer_direct(move |event| {
+            let hovered = !matches!(event, PointerEvent::Leave);
+            if hovered_state.replace(hovered) != hovered {
+                sender.send(Message::ToolbarHover(hovered));
+            }
+            false
+        })
+        .key("stage-toolbar-hover")
 }
 
 fn stage_subtitle(active: &ActivePlayback) -> Option<String> {

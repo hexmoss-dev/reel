@@ -145,3 +145,54 @@ fn state_saver_persists_latest_snapshot_in_order() {
     let loaded = ReelState::load(&path);
     assert_eq!(loaded.resume_position(&src), Duration::from_mins(7));
 }
+
+#[test]
+fn load_rejects_fifo_and_non_regular_files_without_blocking() {
+    use std::{fs::OpenOptions, process::Command, sync::mpsc};
+
+    let dir = tempfile::tempdir().unwrap();
+    assert_eq!(ReelState::load(dir.path()), ReelState::default());
+    assert_eq!(
+        ReelState::load(Path::new("/dev/null")),
+        ReelState::default()
+    );
+
+    let fifo_path = dir.path().join("state.fifo");
+    let status = Command::new("mkfifo").arg(&fifo_path).status().unwrap();
+    assert!(status.success(), "mkfifo failed");
+
+    let (tx, rx) = mpsc::channel();
+    let fifo_for_thread = fifo_path.clone();
+    let handle = thread::spawn(move || {
+        let state = ReelState::load(&fifo_for_thread);
+        let _ = tx.send(state);
+    });
+
+    if let Ok(state) = rx.recv_timeout(Duration::from_millis(500)) {
+        handle.join().unwrap();
+        assert_eq!(state, ReelState::default());
+    } else {
+        drop(OpenOptions::new().write(true).open(&fifo_path));
+        let _ = handle.join();
+        panic!("loading a FIFO blocked instead of rejecting immediately");
+    }
+}
+
+#[test]
+fn load_rejects_oversized_state_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("oversized.json");
+    let max_bytes = usize::try_from(MAX_STATE_BYTES).unwrap();
+    let prefix = r#"{"version":1,"volume":0.25,"muted":true,"recents":[]}"#;
+    let mut raw = String::with_capacity(max_bytes + 16);
+    raw.push_str(prefix);
+    raw.extend(std::iter::repeat_n(' ', max_bytes + 1 - prefix.len()));
+    fs::write(&path, raw).unwrap();
+
+    let loaded = ReelState::load(&path);
+    assert_eq!(
+        loaded,
+        ReelState::default(),
+        "state file exceeding MAX_STATE_BYTES must be rejected and return defaults"
+    );
+}
