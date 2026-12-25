@@ -892,10 +892,10 @@ fn responsive_layout_and_toolbar_sync_follow_window_size_and_controls() {
         "compact stage hides resolution subtitle to keep title roomy"
     );
 
-    // Pointer in toolbar toggles pointer_in_toolbar without rebuilding on moves inside the same zone.
-    driver.send(Message::StagePointer(Some((120.0, 20.0))));
+    // Pointer in toolbar toggles pointer_in_toolbar without per-pixel messages.
+    driver.pointer_move(120.0, 20.0);
     assert!(driver.with(|reel| reel.chrome.pointer_in_toolbar));
-    driver.send(Message::StagePointer(Some((120.0, 240.0))));
+    driver.pointer_move(120.0, 240.0);
     assert!(!driver.with(|reel| reel.chrome.pointer_in_toolbar));
 
     // Playback error state shows inline retry overlay.
@@ -1097,16 +1097,22 @@ fn f_shortcut_only_toggles_fullscreen_during_playback() {
 #[test]
 fn stage_pointer_uses_dynamic_toolbar_height_and_start_page_subtitle_drop_warns() {
     let dir = tempfile::tempdir().unwrap();
+    let video = write_test_mp4(dir.path(), "toolbar-band.mp4");
     let mut driver = new_driver(dir.path());
+    driver.send(Message::OpenSource(MediaSource::File { path: video }));
+    driver.run_until("playing", |d| {
+        d.with(|reel| matches!(reel.session, Session::Playing(_)))
+    });
 
-    driver.with(|reel| reel.chrome.toolbar_height.set(52.0));
-    driver.send(Message::StagePointer(Some((120.0, 48.0))));
+    let toolbar_h = driver.with(|reel| reel.chrome.toolbar_height.get());
+    driver.pointer_move(120.0, toolbar_h - 4.0);
     assert!(
         driver.with(|reel| reel.chrome.pointer_in_toolbar),
-        "pointer at y=48 must stay in toolbar when toolbar_height is 52"
+        "pointer inside dynamic toolbar_height ({toolbar_h}) must stay in toolbar"
     );
-    driver.send(Message::StagePointer(Some((120.0, 56.0))));
+    driver.pointer_move(120.0, toolbar_h + 4.0);
     assert!(!driver.with(|reel| reel.chrome.pointer_in_toolbar));
+    driver.send(Message::BackToStart);
 
     let sub = dir.path().join("orphan.srt");
     fs::write(&sub, "1\n00:00:00,000 --> 00:00:01,000\nHi\n").unwrap();
@@ -1764,13 +1770,13 @@ fn toolbar_hover_and_url_dialog_hold_and_reveal_transport_controls() {
     });
     wait_controls_hidden(&mut driver, "controls auto-hide during playback");
 
-    driver.send(Message::StagePointer(Some((120.0, 20.0))));
+    driver.pointer_move(120.0, 20.0);
     assert!(driver.with(Reel::controls_held));
     assert!(playing_controls_visible(&driver));
     assert!(driver.shows("Pause"), "{:?}", driver.texts());
 
     driver.send(Message::ShowUrlDialog);
-    driver.send(Message::StagePointer(Some((120.0, 240.0))));
+    driver.pointer_move(120.0, 240.0);
     assert!(driver.with(|reel| reel.controls_held() && !reel.chrome.pointer_in_toolbar));
     assert!(playing_controls_visible(&driver));
 
@@ -1931,4 +1937,63 @@ fn clear_recents_dialog_uses_singular_copy_for_one_recent_item() {
     );
     driver.press("Clear History");
     assert!(driver.with(|reel| reel.state.recents.is_empty()));
+}
+
+#[test]
+fn playing_stage_pointer_motion_avoids_per_pixel_messages_and_holds_toolbar() {
+    let dir = tempfile::tempdir().unwrap();
+    let video = write_long_test_mp4(dir.path(), "direct-pointer.mp4", 10);
+    let mut driver = new_driver(dir.path());
+    driver.send(Message::WindowChanged(WindowGeometry::new(960.0, 600.0)));
+    driver.send(Message::OpenSource(MediaSource::File { path: video }));
+    driver.run_until("playing", |d| {
+        d.with(|reel| matches!(&reel.session, Session::Playing(active) if active.state.playing))
+    });
+
+    let before_video_motion = driver.with(|reel| reel.chrome.pointer_messages);
+    for step in 0..10 {
+        driver.pointer_move(100.0 + step as f32 * 10.0, 240.0);
+    }
+    let after_video_motion = driver.with(|reel| reel.chrome.pointer_messages);
+    assert_eq!(
+        after_video_motion - before_video_motion,
+        0,
+        "moving pointer over playing video must not emit per-pixel app messages"
+    );
+
+    let toolbar_y = (driver.with(|reel| reel.chrome.toolbar_height.get()) * 0.5).max(8.0);
+    let before_toolbar = driver.with(|reel| reel.chrome.pointer_messages);
+    driver.pointer_move(120.0, toolbar_y);
+    assert!(
+        driver.with(|reel| reel.chrome.pointer_in_toolbar && reel.controls_held()),
+        "entering toolbar band must set pointer_in_toolbar and hold controls"
+    );
+    for step in 1..=5 {
+        driver.pointer_move(120.0 + step as f32 * 15.0, toolbar_y);
+        assert!(
+            driver.with(|reel| reel.chrome.pointer_in_toolbar),
+            "moving inside visible toolbar band must stay held"
+        );
+    }
+    let after_toolbar = driver.with(|reel| reel.chrome.pointer_messages);
+    assert_eq!(
+        after_toolbar - before_toolbar,
+        1,
+        "toolbar hover must emit only one enter transition, not per-pixel motion messages"
+    );
+
+    driver.pointer_move(120.0, 240.0);
+    assert!(!driver.with(|reel| reel.chrome.pointer_in_toolbar));
+    assert_eq!(
+        driver.with(|reel| reel.chrome.pointer_messages) - after_toolbar,
+        1,
+        "leaving toolbar band must emit one leave transition"
+    );
+
+    // Toolbar buttons stay clickable under the direct hover sensor.
+    driver.pointer_move(120.0, toolbar_y);
+    driver.press("Fullscreen");
+    assert!(driver.with(|reel| reel.chrome.fullscreen));
+
+    driver.send(Message::BackToStart);
 }

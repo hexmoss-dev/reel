@@ -2,8 +2,8 @@
 //! under `$XDG_STATE_HOME/org.hexmoss.Reel/state.json`.
 
 use std::{
-    fs::{self, File},
-    io::Write,
+    fs::{self, File, OpenOptions},
+    io::{Read as _, Write},
     path::{Path, PathBuf},
     sync::{
         Arc, Condvar, Mutex, PoisonError,
@@ -12,6 +12,9 @@ use std::{
     thread::{self, JoinHandle},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
+
+#[cfg(target_os = "linux")]
+use std::os::unix::fs::OpenOptionsExt as _;
 
 static SAVE_LOCK: Mutex<()> = Mutex::new(());
 static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
@@ -23,6 +26,30 @@ use crate::tr;
 
 const STATE_VERSION: u32 = 1;
 const MAX_RECENTS: usize = 24;
+/// Caps persisted state reads so a corrupted or adversarial file cannot
+/// exhaust memory at startup.
+pub const MAX_STATE_BYTES: u64 = 1024 * 1024;
+/// Linux `O_NONBLOCK` flag so opening a FIFO returns immediately before `fstat` rejects it.
+#[cfg(target_os = "linux")]
+const O_NONBLOCK: i32 = {
+    #[cfg(any(target_arch = "mips", target_arch = "mips64"))]
+    {
+        0x0080
+    }
+    #[cfg(any(target_arch = "sparc", target_arch = "sparc64"))]
+    {
+        0x4000
+    }
+    #[cfg(not(any(
+        target_arch = "mips",
+        target_arch = "mips64",
+        target_arch = "sparc",
+        target_arch = "sparc64"
+    )))]
+    {
+        0o4000
+    }
+};
 /// Positions earlier than this are treated as the beginning of the video.
 pub const MIN_RESUME_SECS: u64 = 3;
 /// Remaining time threshold below which playback is treated as finished.
@@ -157,12 +184,52 @@ impl Default for ReelState {
 }
 
 impl ReelState {
-    /// Loads persisted state from `path`, returning defaults if absent or invalid.
+    /// Loads persisted state from `path`, returning defaults if absent,
+    /// non-regular, larger than [`MAX_STATE_BYTES`], or invalid.
     pub fn load(path: &Path) -> Self {
-        let Ok(raw) = fs::read_to_string(path) else {
+        Self::load_bounded(path, MAX_STATE_BYTES)
+    }
+
+    fn load_bounded(path: &Path, max_bytes: u64) -> Self {
+        let mut open = OpenOptions::new();
+        open.read(true);
+        #[cfg(target_os = "linux")]
+        open.custom_flags(O_NONBLOCK);
+        let Ok(file) = open.open(path) else {
             return Self::default();
         };
-        match serde_json::from_str::<Self>(&raw) {
+        let Ok(meta) = file.metadata() else {
+            return Self::default();
+        };
+        if !meta.is_file() {
+            tracing::warn!("ignoring non-regular state file at {}", path.display());
+            return Self::default();
+        }
+        if meta.len() > max_bytes {
+            tracing::warn!(
+                "ignoring oversized state file at {} ({} bytes > {max_bytes})",
+                path.display(),
+                meta.len()
+            );
+            return Self::default();
+        }
+        let initial_cap = usize::try_from(meta.len().min(max_bytes)).unwrap_or(0);
+        let mut bytes = Vec::with_capacity(initial_cap);
+        if let Err(error) = file
+            .take(max_bytes.saturating_add(1))
+            .read_to_end(&mut bytes)
+        {
+            tracing::warn!("ignoring unreadable state at {}: {error}", path.display());
+            return Self::default();
+        }
+        if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > max_bytes {
+            tracing::warn!(
+                "ignoring oversized state file at {} (> {max_bytes} bytes)",
+                path.display()
+            );
+            return Self::default();
+        }
+        match serde_json::from_slice::<Self>(&bytes) {
             Ok(mut state) => {
                 state.volume = if state.volume.is_finite() {
                     state.volume.clamp(0.0, 1.0)

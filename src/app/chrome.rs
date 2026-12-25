@@ -1,4 +1,4 @@
-use std::{cell::Cell, time::Duration};
+use std::{cell::Cell, rc::Rc, time::Duration};
 
 use meridian_toolkit::{TOOLBAR, prelude::*, toolbar_height, video::VideoEvent};
 
@@ -17,6 +17,9 @@ pub(crate) struct StageChrome {
     pub toolbar_height: Cell<f32>,
     pub drop_hover: bool,
     pub pointer_in_toolbar: bool,
+    pub toolbar_hover_sent: Rc<Cell<bool>>,
+    #[cfg(test)]
+    pub pointer_messages: u64,
 }
 
 impl Default for StageChrome {
@@ -28,6 +31,9 @@ impl Default for StageChrome {
             toolbar_height: Cell::new(TOOLBAR),
             drop_hover: false,
             pointer_in_toolbar: false,
+            toolbar_hover_sent: Rc::new(Cell::new(false)),
+            #[cfg(test)]
+            pointer_messages: 0,
         }
     }
 }
