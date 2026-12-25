@@ -25,6 +25,7 @@ action-open-url = Open URL…
 action-paste = Paste Link or File
 action-load-subtitles = Load Subtitle File…
 action-clear-recents = Clear Recent
+action-clear-recents-confirm = Clear History
 action-remove-recent = Remove from Recent
 action-back-to-start = Back to Start
 action-retry = Try Again
@@ -38,6 +39,11 @@ dialog-open-url-title = Open URL
 dialog-open-url-field = Video or stream URL
 dialog-open-url-placeholder = https://example.org/video.mp4
 dialog-open-url-hint = Supports direct video files, HLS playlists (.m3u8), and web video links when yt-dlp is installed.
+dialog-clear-recents-title = Clear Recent History?
+dialog-clear-recents-body = { $count ->
+    [one] Remove { $count } recent item and its saved playback position?
+   *[other] Remove { $count } recent items and their saved playback positions?
+}
 
 filter-video = Video Files
 filter-subtitles = Subtitle Files

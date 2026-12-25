@@ -566,6 +566,8 @@ fn start_page_renders_recents_with_resume_and_supports_remove_and_clear() {
     assert!(!driver.shows("Trailer"));
 
     driver.press("Clear Recent");
+    assert!(driver.shows("Clear Recent History?"));
+    driver.press("Clear History");
     assert!(driver.with(|reel| reel.state.recents.is_empty()));
     assert!(driver.shows("Watch a Video"), "{:?}", driver.texts());
 }
@@ -1816,4 +1818,117 @@ fn clamped_rate_shortcut_reveals_hidden_controls() {
     }));
     assert!(driver.shows("2x"), "{:?}", driver.texts());
     driver.send(Message::BackToStart);
+}
+
+fn recent_positions(driver: &AppDriver<Reel>) -> Vec<u64> {
+    driver.with(|reel| {
+        reel.state
+            .recents
+            .iter()
+            .map(|item| item.position_ms)
+            .collect()
+    })
+}
+
+#[test]
+fn clear_recents_requires_confirmation_and_preserves_state_on_cancel() {
+    let dir = tempfile::tempdir().unwrap();
+    let state_file = dir.path().join("state.json");
+    let mut persisted = ReelState::default();
+    let entries = [
+        (
+            MediaSource::File {
+                path: PathBuf::from("/videos/autumn.mkv"),
+            },
+            "Autumn Trip",
+            Duration::from_secs(125),
+            Duration::from_mins(10),
+        ),
+        (
+            MediaSource::File {
+                path: PathBuf::from("/videos/winter.mkv"),
+            },
+            "Winter Walk",
+            Duration::from_secs(45),
+            Duration::from_mins(5),
+        ),
+        (
+            MediaSource::Url {
+                url: "https://media.example.org/watch/trailer.mp4".to_owned(),
+            },
+            "Trailer",
+            Duration::from_mins(5),
+            Duration::from_mins(20),
+        ),
+    ];
+    for (source, title, pos, dur) in &entries {
+        persisted.record_open(source, title);
+        persisted.record_progress(source, title, *pos, *dur, false);
+    }
+    persisted.save(&state_file);
+
+    let mut driver = new_driver(dir.path());
+    let expected_positions = recent_positions(&driver);
+    assert_eq!(expected_positions.len(), 3);
+
+    driver.press("Clear Recent");
+    assert!(
+        driver.shows("Clear Recent History?"),
+        "clearing recents must open confirmation dialog: {:?}",
+        driver.texts()
+    );
+    assert!(
+        driver.shows("Remove 3 recent items and their saved playback positions?"),
+        "{:?}",
+        driver.texts()
+    );
+    assert_eq!(recent_positions(&driver), expected_positions);
+
+    driver.shortcut("Escape");
+    assert!(!driver.shows("Clear Recent History?"));
+    assert_eq!(recent_positions(&driver), expected_positions);
+    assert_eq!(ReelState::load(&state_file).recents.len(), 3);
+
+    driver.send(Message::ClearRecents);
+    assert!(driver.shows("Clear Recent History?"));
+    driver.press("Cancel");
+    assert!(!driver.shows("Clear Recent History?"));
+    assert_eq!(recent_positions(&driver), expected_positions);
+
+    driver.press("Clear Recent");
+    assert!(driver.shows("Clear Recent History?"));
+    driver.press("Clear History");
+    assert!(!driver.shows("Clear Recent History?"));
+    assert!(driver.with(|reel| reel.state.recents.is_empty()));
+    assert_eq!(ReelState::load(&state_file).recents, Vec::new());
+    assert!(driver.shows("Recent history cleared"));
+}
+
+#[test]
+fn clear_recents_dialog_uses_singular_copy_for_one_recent_item() {
+    let dir = tempfile::tempdir().unwrap();
+    let state_file = dir.path().join("state.json");
+    let source = MediaSource::File {
+        path: PathBuf::from("/videos/autumn.mkv"),
+    };
+    let mut persisted = ReelState::default();
+    persisted.record_open(&source, "Autumn Trip");
+    persisted.record_progress(
+        &source,
+        "Autumn Trip",
+        Duration::from_secs(75),
+        Duration::from_mins(10),
+        false,
+    );
+    persisted.save(&state_file);
+
+    let mut driver = new_driver(dir.path());
+    driver.press("Clear Recent");
+    assert!(
+        driver.shows("Remove 1 recent item and its saved playback position?"),
+        "{:?}",
+        driver.texts()
+    );
+    driver.press("Clear History");
+    assert!(driver.with(|reel| reel.state.recents.is_empty()));
 }

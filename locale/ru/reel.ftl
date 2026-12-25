@@ -26,6 +26,7 @@ action-open-url = Открыть URL…
 action-paste = Вставить ссылку или файл
 action-load-subtitles = Загрузить субтитры…
 action-clear-recents = Очистить историю
+action-clear-recents-confirm = Очистить
 action-remove-recent = Убрать из списка
 action-back-to-start = На стартовую
 action-retry = Повторить попытку
@@ -39,6 +40,12 @@ dialog-open-url-title = Открыть URL
 dialog-open-url-field = Адрес видео или потока
 dialog-open-url-placeholder = https://example.org/video.mp4
 dialog-open-url-hint = Поддерживаются прямые видеофайлы, списки HLS (.m3u8) и веб-ссылки при наличии yt-dlp.
+dialog-clear-recents-title = Очистить историю просмотров?
+dialog-clear-recents-body = { $count ->
+    [one] Удалить { $count } запись из истории и её сохранённую позицию воспроизведения?
+    [few] Удалить { $count } записи из истории и их сохранённые позиции воспроизведения?
+   *[other] Удалить { $count } записей из истории и их сохранённые позиции воспроизведения?
+}
 
 filter-video = Видеофайлы
 filter-subtitles = Файлы субтитров

@@ -123,6 +123,24 @@ pub fn open_url_dialog(url_input: &str) -> View<Message> {
         .into()
 }
 
+/// Builds the modal confirmation alert before clearing recent history.
+pub fn clear_recents_alert(count: usize) -> View<Message> {
+    alert(tr!("dialog-clear-recents-title"))
+        .body(tr!("dialog-clear-recents-body", count = count))
+        .answer(
+            tr!("action-cancel"),
+            Answer::Plain,
+            Message::CancelClearRecents,
+        )
+        .answer(
+            tr!("action-clear-recents-confirm"),
+            Answer::Destructive,
+            Message::ConfirmClearRecents,
+        )
+        .escape(Message::CancelClearRecents)
+        .into()
+}
+
 fn start_page(reel: &Reel, cx: &Context, layout: LayoutClass) -> Page<Message> {
     let top_inset = toolbar_height(cx.style().corner_scale);
     let inner = if reel.state.recents.is_empty() {
