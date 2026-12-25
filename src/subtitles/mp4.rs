@@ -9,6 +9,7 @@ use super::{LoadedSubtitle, PlainCue, cues_to_vtt, format_track_label, strip_ass
 
 const MAX_BOX_BYTES: usize = 8 << 20;
 const MAX_SAMPLE_BYTES: usize = 1 << 20;
+const MAX_SUBTITLE_TRACKS: usize = 32;
 const MAX_CUES: usize = 50_000;
 /// Valid ISO BMFF `WebVTT` samples nest `payl` directly inside `vttc`; depth 4
 /// leaves room for wrappers while preventing stack overflow on crafted input.
@@ -37,7 +38,7 @@ pub(super) fn extract_from_reader<R: Read + Seek>(reader: &mut R) -> Option<Vec<
     let mut tracks = Vec::new();
     let mut pos = moov_start;
 
-    while pos + 8 <= moov_end {
+    while pos + 8 <= moov_end && tracks.len() < MAX_SUBTITLE_TRACKS {
         let Some((kind, body_start, box_end)) = read_box_header(reader, pos, moov_end) else {
             break;
         };
