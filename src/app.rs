@@ -452,8 +452,10 @@ impl Reel {
         let Session::Playing(active) = &mut self.session else {
             return false;
         };
-        let was_playing = active.state.playing;
-        let was_ended = active.state.ended;
+        let prev = PlaybackStatus {
+            playing: active.state.playing,
+            ended: active.state.ended,
+        };
         let controls_visible = active.player.controls_visible();
         let discrete_changed = discrete_video_changed(&active.state, &next)
             || controls_visible != active.controls_visible;
@@ -474,10 +476,11 @@ impl Reel {
         self.state.volume = active.state.volume.clamp(0.0, 1.0);
         self.state.muted = active.state.muted;
 
-        let should_save = (was_playing && !active.state.playing)
-            || (!was_ended && active.state.ended)
-            || active.last_saved_at.elapsed() >= PROGRESS_SAVE_INTERVAL;
-        if should_save {
+        let current = PlaybackStatus {
+            playing: active.state.playing,
+            ended: active.state.ended,
+        };
+        if should_save_progress(prev, current, active.last_saved_at.elapsed()) {
             self.save_active_progress();
         }
         changed
@@ -548,6 +551,18 @@ impl Reel {
             self.set_fullscreen(false);
         }
     }
+}
+
+#[derive(Clone, Copy)]
+struct PlaybackStatus {
+    playing: bool,
+    ended: bool,
+}
+
+fn should_save_progress(prev: PlaybackStatus, next: PlaybackStatus, elapsed: Duration) -> bool {
+    (prev.playing && !next.playing)
+        || (!prev.ended && next.ended)
+        || (next.playing && !next.ended && elapsed >= PROGRESS_SAVE_INTERVAL)
 }
 
 pub(crate) fn duration_ms(duration: Duration) -> u64 {
