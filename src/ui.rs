@@ -10,7 +10,7 @@ use meridian_toolkit::{
 };
 
 use crate::{
-    ActivePlayback, Message, Reel, Session,
+    app::{ActivePlayback, Message, Reel, Session},
     playback::format_duration,
     state::{MediaSource, RecentItem},
     tr,
@@ -66,7 +66,6 @@ pub fn build_page(reel: &Reel, cx: &Context) -> Page<Message> {
         Session::Loading {
             title,
             resolving_url,
-            ..
         } => loading_page(reel, cx, title, *resolving_url),
         Session::Error {
             source,
