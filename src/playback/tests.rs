@@ -89,3 +89,32 @@ fn first_video_in_folder_returns_none_when_empty() {
     fs::write(dir.path().join("readme.md"), b"").unwrap();
     assert_eq!(first_video_in_folder(dir.path()), None);
 }
+
+#[test]
+fn find_first_video_bounded_stops_at_directory_budget() {
+    let dir = tempfile::tempdir().unwrap();
+    for idx in 0..5 {
+        fs::create_dir(dir.path().join(format!("dir-{idx:02}"))).unwrap();
+    }
+    fs::write(dir.path().join("dir-04/movie.mkv"), b"").unwrap();
+
+    let mut visited = HashSet::new();
+    let mut small_budget = ScanBudget {
+        dirs_left: 3,
+        entries_left: 100,
+    };
+    assert_eq!(
+        find_first_video_bounded(dir.path(), 0, &mut visited, &mut small_budget),
+        None
+    );
+
+    let mut visited = HashSet::new();
+    let mut full_budget = ScanBudget {
+        dirs_left: 10,
+        entries_left: 100,
+    };
+    assert_eq!(
+        find_first_video_bounded(dir.path(), 0, &mut visited, &mut full_budget),
+        Some(dir.path().join("dir-04/movie.mkv"))
+    );
+}
