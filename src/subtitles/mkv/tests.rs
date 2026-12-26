@@ -147,3 +147,39 @@ fn skips_compressed_subtitle_tracks() {
         extract_from_reader(&mut Cursor::new([ebml, segment].concat())).expect("parses mkv");
     assert!(extracted.is_empty(), "compressed track must be skipped");
 }
+
+#[test]
+fn extract_from_reader_preserves_earlier_cues_on_truncated_trailing_cluster() {
+    let ebml = ebml_elem(&[0x1A, 0x45, 0xDF, 0xA3], &[]);
+    let track_entry = ebml_elem(
+        &[0xAE],
+        &[
+            ebml_elem(&[0xD7], &[3]),
+            ebml_elem(&[0x83], &[0x11]),
+            ebml_elem(&[0x86], b"S_TEXT/UTF8"),
+        ]
+        .concat(),
+    );
+    let tracks = ebml_elem(&[0x16, 0x54, 0xAE, 0x6B], &track_entry);
+
+    let mut sub = vec![0x83, 0x00, 0x00, 0x00];
+    sub.extend_from_slice(b"Before truncation");
+    let cluster1 = ebml_elem(
+        &[0x1F, 0x43, 0xB6, 0x75],
+        &[ebml_elem(&[0xE7], &[0x03, 0xE8]), ebml_elem(&[0xA3], &sub)].concat(),
+    );
+    // Second cluster with truncated ID_TIMESTAMP (claims 4 bytes, only 1 present).
+    let truncated_cluster2 = vec![0x1F, 0x43, 0xB6, 0x75, 0xFF, 0xE7, 0x84, 0x01];
+
+    let mut segment = vec![0x18, 0x53, 0x80, 0x67, 0xFF];
+    segment.extend_from_slice(&tracks);
+    segment.extend_from_slice(&cluster1);
+    segment.extend_from_slice(&truncated_cluster2);
+
+    let extracted = extract_from_reader(&mut Cursor::new([ebml, segment].concat()))
+        .expect("truncated trailing cluster must not discard earlier cues");
+    assert_eq!(extracted.len(), 1);
+    let parsed = Subtitles::parse(&extracted[0].content).expect("valid vtt");
+    assert_eq!(parsed.cues().len(), 1);
+    assert_eq!(parsed.cues()[0].lines, vec!["Before truncation"]);
+}
