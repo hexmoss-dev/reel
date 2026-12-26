@@ -196,3 +196,33 @@ fn load_rejects_oversized_state_file() {
         "state file exceeding MAX_STATE_BYTES must be rejected and return defaults"
     );
 }
+
+#[test]
+fn save_does_not_follow_predictable_tmp_symlink() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("state.json");
+    let victim = dir.path().join("victim.txt");
+    fs::write(&victim, "untouched").unwrap();
+
+    let next_seq = TMP_SEQ.load(Ordering::Relaxed);
+    let predicted = dir
+        .path()
+        .join(format!("state.{}.{next_seq}.tmp", std::process::id()));
+    std::os::unix::fs::symlink(&victim, &predicted).unwrap();
+
+    let state = ReelState {
+        volume: 0.5,
+        muted: true,
+        ..ReelState::default()
+    };
+    state.save(&path);
+
+    assert_eq!(
+        fs::read_to_string(&victim).unwrap(),
+        "untouched",
+        "ReelState::save must not follow a pre-existing symlink at a predictable temp name"
+    );
+    let loaded = ReelState::load(&path);
+    assert!((loaded.volume - 0.5).abs() < 1e-6);
+    assert!(loaded.muted);
+}
