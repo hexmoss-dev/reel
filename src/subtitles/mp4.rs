@@ -11,6 +11,10 @@ const MAX_BOX_BYTES: usize = 8 << 20;
 const MAX_SAMPLE_BYTES: usize = 1 << 20;
 const MAX_SUBTITLE_TRACKS: usize = 32;
 const MAX_CUES: usize = 50_000;
+/// Caps extracted subtitle text per track to bound memory on amplified sample tables.
+const MAX_TRACK_TEXT_BYTES: usize = 4 << 20;
+/// Caps cumulative extracted subtitle text across all tracks in one container.
+const MAX_TOTAL_SUBTITLE_BYTES: usize = 16 << 20;
 /// Valid ISO BMFF `WebVTT` samples nest `payl` directly inside `vttc`; depth 4
 /// leaves room for wrappers while preventing stack overflow on crafted input.
 const MAX_WVTT_DEPTH: usize = 4;
@@ -36,14 +40,24 @@ pub(super) fn extract_from_reader<R: Read + Seek>(reader: &mut R) -> Option<Vec<
 
     let (moov_start, moov_end) = find_box(reader, 0, file_len, *b"moov")?;
     let mut tracks = Vec::new();
+    let mut total_text_bytes = 0_usize;
     let mut pos = moov_start;
 
-    while pos + 8 <= moov_end && tracks.len() < MAX_SUBTITLE_TRACKS {
+    while pos + 8 <= moov_end
+        && tracks.len() < MAX_SUBTITLE_TRACKS
+        && total_text_bytes < MAX_TOTAL_SUBTITLE_BYTES
+    {
         let Some((kind, body_start, box_end)) = read_box_header(reader, pos, moov_end) else {
             break;
         };
         if kind == *b"trak"
-            && let Some(loaded) = parse_subtitle_trak(reader, body_start, box_end, tracks.len())
+            && let Some(loaded) = parse_subtitle_trak(
+                reader,
+                body_start,
+                box_end,
+                tracks.len(),
+                &mut total_text_bytes,
+            )
         {
             tracks.push(loaded);
         }
@@ -57,6 +71,7 @@ fn parse_subtitle_trak<R: Read + Seek>(
     start: u64,
     end: u64,
     index: usize,
+    total_text_bytes: &mut usize,
 ) -> Option<LoadedSubtitle> {
     let (mdia_start, mdia_end) = find_box(reader, start, end, *b"mdia")?;
     let (hdlr_start, hdlr_end) = find_box(reader, mdia_start, mdia_end, *b"hdlr")?;
@@ -74,7 +89,7 @@ fn parse_subtitle_trak<R: Read + Seek>(
     let (stbl_start, stbl_end) = find_box(reader, minf_start, minf_end, *b"stbl")?;
     let table = parse_stbl(reader, stbl_start, stbl_end);
     let format = table.format?;
-    let cues = read_subtitle_samples(reader, &table, timescale, format);
+    let cues = read_subtitle_samples(reader, &table, timescale, format, total_text_bytes);
     if cues.is_empty() {
         return None;
     }
@@ -170,8 +185,8 @@ fn parse_stts<R: Read + Seek>(reader: &mut R, start: u64, end: u64) -> Option<Ve
     if data.len() < 8 {
         return None;
     }
-    let count = u32::from_be_bytes(data[4..8].try_into().ok()?) as usize;
-    let mut out = Vec::with_capacity(count.min(MAX_CUES));
+    let count = (u32::from_be_bytes(data[4..8].try_into().ok()?) as usize).min(MAX_CUES);
+    let mut out = Vec::with_capacity(count);
     for idx in 0..count {
         let at = 8 + idx * 8;
         if at + 8 > data.len() {
@@ -189,8 +204,8 @@ fn parse_stsc<R: Read + Seek>(reader: &mut R, start: u64, end: u64) -> Option<Ve
     if data.len() < 8 {
         return None;
     }
-    let count = u32::from_be_bytes(data[4..8].try_into().ok()?) as usize;
-    let mut out = Vec::with_capacity(count.min(MAX_CUES));
+    let count = (u32::from_be_bytes(data[4..8].try_into().ok()?) as usize).min(MAX_CUES);
+    let mut out = Vec::with_capacity(count);
     for idx in 0..count {
         let at = 8 + idx * 12;
         if at + 12 > data.len() {
@@ -229,8 +244,8 @@ fn parse_stco<R: Read + Seek>(reader: &mut R, start: u64, end: u64) -> Option<Ve
     if data.len() < 8 {
         return None;
     }
-    let count = u32::from_be_bytes(data[4..8].try_into().ok()?) as usize;
-    let mut out = Vec::with_capacity(count.min(MAX_CUES));
+    let count = (u32::from_be_bytes(data[4..8].try_into().ok()?) as usize).min(MAX_CUES);
+    let mut out = Vec::with_capacity(count);
     for idx in 0..count {
         let at = 8 + idx * 4;
         if at + 4 > data.len() {
@@ -248,8 +263,8 @@ fn parse_co64<R: Read + Seek>(reader: &mut R, start: u64, end: u64) -> Option<Ve
     if data.len() < 8 {
         return None;
     }
-    let count = u32::from_be_bytes(data[4..8].try_into().ok()?) as usize;
-    let mut out = Vec::with_capacity(count.min(MAX_CUES));
+    let count = (u32::from_be_bytes(data[4..8].try_into().ok()?) as usize).min(MAX_CUES);
+    let mut out = Vec::with_capacity(count);
     for idx in 0..count {
         let at = 8 + idx * 8;
         if at + 8 > data.len() {
@@ -265,13 +280,21 @@ fn read_subtitle_samples<R: Read + Seek>(
     table: &SampleTable,
     timescale: u32,
     format: Mp4SubFormat,
+    total_text_bytes: &mut usize,
 ) -> Vec<PlainCue> {
     let locations = resolve_sample_offsets(table);
     let timings = expand_timings(&table.stts, locations.len());
     let mut cues = Vec::new();
+    let mut track_text_bytes = 0_usize;
 
     for ((offset, size), (start_ticks, dur_ticks)) in locations.into_iter().zip(timings) {
-        if cues.len() >= MAX_CUES || size == 0 || (size as usize) > MAX_SAMPLE_BYTES {
+        if cues.len() >= MAX_CUES
+            || track_text_bytes >= MAX_TRACK_TEXT_BYTES
+            || *total_text_bytes >= MAX_TOTAL_SUBTITLE_BYTES
+        {
+            break;
+        }
+        if size == 0 || (size as usize) > MAX_SAMPLE_BYTES {
             continue;
         }
         let Ok(_) = reader.seek(SeekFrom::Start(offset)) else {
@@ -285,6 +308,13 @@ fn read_subtitle_samples<R: Read + Seek>(
         if text.is_empty() || dur_ticks == 0 {
             continue;
         }
+        if track_text_bytes.saturating_add(text.len()) > MAX_TRACK_TEXT_BYTES
+            || total_text_bytes.saturating_add(text.len()) > MAX_TOTAL_SUBTITLE_BYTES
+        {
+            break;
+        }
+        track_text_bytes += text.len();
+        *total_text_bytes += text.len();
         let start_ms = u64::try_from(u128::from(start_ticks) * 1000 / u128::from(timescale))
             .unwrap_or(u64::MAX);
         let end_ms = u64::try_from(
@@ -314,6 +344,9 @@ fn resolve_sample_offsets(table: &SampleTable) -> Vec<(u64, u32)> {
             .get(stsc_idx)
             .filter(|(first, _)| *first <= chunk_num)
             .map_or(1, |(_, count)| *count) as usize;
+        if per_chunk == 0 {
+            continue;
+        }
         let mut offset = chunk_offset;
         for _ in 0..per_chunk {
             let Some(&size) = table.sizes.get(sample_idx) else {
@@ -416,7 +449,7 @@ fn read_box_header<R: Read + Seek>(
     pos: u64,
     limit: u64,
 ) -> Option<([u8; 4], u64, u64)> {
-    if pos + 8 > limit {
+    if pos.checked_add(8).is_none_or(|end| end > limit) {
         return None;
     }
     reader.seek(SeekFrom::Start(pos)).ok()?;
@@ -425,13 +458,17 @@ fn read_box_header<R: Read + Seek>(
     let size32 = u32::from_be_bytes(header[0..4].try_into().ok()?);
     let kind: [u8; 4] = header[4..8].try_into().ok()?;
     let (body_start, box_end) = if size32 == 1 {
+        let body_start = pos.checked_add(16)?;
+        if body_start > limit {
+            return None;
+        }
         let mut ext = [0_u8; 8];
         reader.read_exact(&mut ext).ok()?;
         let size64 = u64::from_be_bytes(ext);
         if size64 < 16 {
             return None;
         }
-        (pos + 16, pos.checked_add(size64)?.min(limit))
+        (body_start, pos.checked_add(size64)?.min(limit))
     } else if size32 == 0 {
         (pos + 8, limit)
     } else if size32 >= 8 {
@@ -439,6 +476,9 @@ fn read_box_header<R: Read + Seek>(
     } else {
         return None;
     };
+    if body_start > box_end {
+        return None;
+    }
     Some((kind, body_start, box_end))
 }
 

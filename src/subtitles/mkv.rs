@@ -40,6 +40,10 @@ const DEFAULT_CUE_DURATION: Duration = Duration::from_secs(3);
 const MAX_ELEMENT_BYTES: usize = 4 << 20;
 const MAX_SUBTITLE_TRACKS: usize = 32;
 const MAX_CUES_PER_TRACK: usize = 50_000;
+/// Caps extracted subtitle text per track to bound memory on large containers.
+const MAX_TRACK_TEXT_BYTES: usize = 4 << 20;
+/// Caps cumulative extracted subtitle text across all tracks in one container.
+const MAX_TOTAL_SUBTITLE_BYTES: usize = 16 << 20;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum TextCodec {
@@ -73,6 +77,14 @@ struct SubTrack {
     name: Option<String>,
     language: Option<String>,
     cues: Vec<PlainCue>,
+    text_bytes: usize,
+}
+
+struct CueCollector<'a> {
+    scale_ns: u64,
+    tracks: &'a mut [SubTrack],
+    track_index: &'a HashMap<u64, usize>,
+    total_text_bytes: &'a mut usize,
 }
 
 pub(super) fn extract_from_reader<R: Read + Seek>(reader: &mut R) -> Option<Vec<LoadedSubtitle>> {
@@ -97,12 +109,15 @@ pub(super) fn extract_from_reader<R: Read + Seek>(reader: &mut R) -> Option<Vec<
     let mut scale_ns = DEFAULT_TIMESTAMP_SCALE_NS;
     let mut tracks: Vec<SubTrack> = Vec::new();
     let mut track_index: HashMap<u64, usize> = HashMap::new();
+    let mut total_text_bytes = 0_usize;
 
     while reader.stream_position().ok()? < seg_end {
         let Some((id, size)) = read_element_header(reader, seg_end) else {
             break;
         };
-        let end = element_end(reader, size, seg_end)?;
+        let Some(end) = element_end(reader, size, seg_end) else {
+            break;
+        };
         match id {
             ID_INFO => parse_info(reader, end, &mut scale_ns)?,
             ID_TRACKS => {
@@ -112,17 +127,21 @@ pub(super) fn extract_from_reader<R: Read + Seek>(reader: &mut R) -> Option<Vec<
                 }
             }
             ID_CLUSTER if !tracks.is_empty() => {
-                parse_cluster(
-                    reader,
-                    end,
-                    size == EbmlSize::Unknown,
+                if total_text_bytes >= MAX_TOTAL_SUBTITLE_BYTES {
+                    break;
+                }
+                let mut collector = CueCollector {
                     scale_ns,
-                    &mut tracks,
-                    &track_index,
-                )?;
+                    tracks: &mut tracks,
+                    track_index: &track_index,
+                    total_text_bytes: &mut total_text_bytes,
+                };
+                parse_cluster(reader, end, size == EbmlSize::Unknown, &mut collector);
             }
             _ => {
-                reader.seek(SeekFrom::Start(end)).ok()?;
+                if reader.seek(SeekFrom::Start(end)).is_err() {
+                    break;
+                }
             }
         }
     }
@@ -226,6 +245,7 @@ fn parse_track_entry<R: Read + Seek>(reader: &mut R, end: u64) -> Option<TrackEn
         name,
         language: chosen_lang,
         cues: Vec::new(),
+        text_bytes: 0,
     }))
 }
 
@@ -247,89 +267,90 @@ fn parse_cluster<R: Read + Seek>(
     reader: &mut R,
     end: u64,
     unknown_size: bool,
-    scale_ns: u64,
-    tracks: &mut [SubTrack],
-    track_index: &HashMap<u64, usize>,
-) -> Option<()> {
+    collector: &mut CueCollector<'_>,
+) {
     let mut cluster_ts = 0_u64;
-    while reader.stream_position().ok()? < end {
-        let elem_start = reader.stream_position().ok()?;
+    while reader.stream_position().is_ok_and(|pos| pos < end) {
+        let Ok(elem_start) = reader.stream_position() else {
+            break;
+        };
         let Some((id, size)) = read_element_header(reader, end) else {
             break;
         };
         if unknown_size && is_segment_child(id) {
-            reader.seek(SeekFrom::Start(elem_start)).ok()?;
+            let _ = reader.seek(SeekFrom::Start(elem_start));
             break;
         }
-        let child_end = element_end(reader, size, end)?;
+        let Some(child_end) = element_end(reader, size, end) else {
+            break;
+        };
         match id {
-            ID_TIMESTAMP => cluster_ts = read_uint(reader, size.known()?)?,
+            ID_TIMESTAMP => {
+                let Some(ts) = size.known().and_then(|s| read_uint(reader, s)) else {
+                    break;
+                };
+                cluster_ts = ts;
+            }
             ID_SIMPLE_BLOCK => {
-                if let BlockMatch::Matched(track_num, payload) =
-                    read_matching_block(reader, child_end, track_index)?
-                {
-                    record_block_body(
-                        track_num,
-                        &payload,
-                        cluster_ts,
-                        None,
-                        scale_ns,
-                        tracks,
-                        track_index,
-                    );
+                let Some(matched) = read_matching_block(reader, child_end, collector.track_index)
+                else {
+                    break;
+                };
+                if let BlockMatch::Matched(track_num, payload) = matched {
+                    record_block_body(track_num, &payload, cluster_ts, None, collector);
                 }
             }
             ID_BLOCK_GROUP => {
-                parse_block_group(reader, child_end, cluster_ts, scale_ns, tracks, track_index)?;
+                parse_block_group(reader, child_end, cluster_ts, collector);
             }
             _ => {
-                reader.seek(SeekFrom::Start(child_end)).ok()?;
+                if reader.seek(SeekFrom::Start(child_end)).is_err() {
+                    break;
+                }
             }
         }
     }
-    Some(())
 }
 
 fn parse_block_group<R: Read + Seek>(
     reader: &mut R,
     end: u64,
     cluster_ts: u64,
-    scale_ns: u64,
-    tracks: &mut [SubTrack],
-    track_index: &HashMap<u64, usize>,
-) -> Option<()> {
+    collector: &mut CueCollector<'_>,
+) {
     let mut matched_block: Option<(u64, Vec<u8>)> = None;
     let mut duration_ticks: Option<u64> = None;
 
-    while reader.stream_position().ok()? < end {
-        let (id, size) = read_element_header(reader, end)?;
-        let child_end = element_end(reader, size, end)?;
+    while reader.stream_position().is_ok_and(|pos| pos < end) {
+        let Some((id, size)) = read_element_header(reader, end) else {
+            break;
+        };
+        let Some(child_end) = element_end(reader, size, end) else {
+            break;
+        };
         match id {
             ID_BLOCK => {
-                if let BlockMatch::Matched(track_num, body) =
-                    read_matching_block(reader, child_end, track_index)?
-                {
+                let Some(matched) = read_matching_block(reader, child_end, collector.track_index)
+                else {
+                    break;
+                };
+                if let BlockMatch::Matched(track_num, body) = matched {
                     matched_block = Some((track_num, body));
                 }
             }
-            ID_BLOCK_DURATION => duration_ticks = read_uint(reader, size.known()?),
+            ID_BLOCK_DURATION => {
+                duration_ticks = size.known().and_then(|s| read_uint(reader, s));
+            }
             _ => {
-                reader.seek(SeekFrom::Start(child_end)).ok()?;
+                if reader.seek(SeekFrom::Start(child_end)).is_err() {
+                    break;
+                }
             }
         }
     }
     if let Some((track_num, body)) = matched_block {
-        record_block_body(
-            track_num,
-            &body,
-            cluster_ts,
-            duration_ticks,
-            scale_ns,
-            tracks,
-            track_index,
-        );
+        record_block_body(track_num, &body, cluster_ts, duration_ticks, collector);
     }
-    Some(())
 }
 
 enum BlockMatch {
@@ -366,11 +387,9 @@ fn record_block_body(
     body: &[u8],
     cluster_ts: u64,
     duration_ticks: Option<u64>,
-    scale_ns: u64,
-    tracks: &mut [SubTrack],
-    track_index: &HashMap<u64, usize>,
+    collector: &mut CueCollector<'_>,
 ) {
-    let Some(&idx) = track_index.get(&track_num) else {
+    let Some(&idx) = collector.track_index.get(&track_num) else {
         return;
     };
     if body.len() < 3 {
@@ -383,15 +402,18 @@ fn record_block_body(
     }
     let rel_ts = i16::from_be_bytes([body[0], body[1]]);
     let payload = &body[3..];
-    let track = &mut tracks[idx];
-    if track.cues.len() >= MAX_CUES_PER_TRACK {
+    let track = &mut collector.tracks[idx];
+    if track.cues.len() >= MAX_CUES_PER_TRACK
+        || track.text_bytes >= MAX_TRACK_TEXT_BYTES
+        || *collector.total_text_bytes >= MAX_TOTAL_SUBTITLE_BYTES
+    {
         return;
     }
 
     let start_ticks = cluster_ts.saturating_add_signed(i64::from(rel_ts));
-    let start = ticks_to_duration(start_ticks, scale_ns);
+    let start = ticks_to_duration(start_ticks, collector.scale_ns);
     let dur = duration_ticks
-        .map(|ticks| ticks_to_duration(ticks, scale_ns))
+        .map(|ticks| ticks_to_duration(ticks, collector.scale_ns))
         .filter(|d| !d.is_zero())
         .unwrap_or(DEFAULT_CUE_DURATION);
 
@@ -403,7 +425,12 @@ fn record_block_body(
             strip_ass_tags(body_text)
         }
     };
-    if !text.is_empty() {
+    if !text.is_empty()
+        && track.text_bytes.saturating_add(text.len()) <= MAX_TRACK_TEXT_BYTES
+        && collector.total_text_bytes.saturating_add(text.len()) <= MAX_TOTAL_SUBTITLE_BYTES
+    {
+        track.text_bytes += text.len();
+        *collector.total_text_bytes += text.len();
         track.cues.push(PlainCue {
             start,
             end: start.saturating_add(dur),
