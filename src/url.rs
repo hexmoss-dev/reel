@@ -4,7 +4,10 @@ mod formats;
 
 use std::{
     io::{self, Read},
-    os::fd::{AsFd, BorrowedFd, OwnedFd},
+    os::{
+        fd::{AsFd, BorrowedFd, OwnedFd},
+        unix::process::CommandExt,
+    },
     process::{Command, Stdio},
     sync::atomic::{AtomicBool, Ordering},
     thread,
@@ -13,7 +16,7 @@ use std::{
 
 use meridian_toolkit::video::{QualityOption, StreamHeaders, StreamOptions};
 use rustix::event::{EventfdFlags, PollFd, PollFlags, Timespec, eventfd, poll};
-use rustix::process::{Pid, PidfdFlags, pidfd_open};
+use rustix::process::{Pid, PidfdFlags, Signal, kill_process_group, pidfd_open};
 
 use crate::{playback::VIDEO_EXTENSIONS, tr};
 
@@ -204,16 +207,34 @@ pub fn resolve_with_yt_dlp(
         return Err(UrlError::Canceled);
     }
     let _ = classify_url(url)?;
-    let mut child = Command::new("yt-dlp")
-        .args([
-            "--no-playlist",
-            "--dump-single-json",
-            "--no-warnings",
-            "-f",
-            YT_DLP_FORMAT_SELECTOR,
-            "--",
-            url,
-        ])
+    let mut command = Command::new("yt-dlp");
+    command.args([
+        "--no-playlist",
+        "--dump-single-json",
+        "--no-warnings",
+        "-f",
+        YT_DLP_FORMAT_SELECTOR,
+        "--",
+        url,
+    ]);
+    let (status, stdout, stderr) = run_command_with_timeout(&mut command, timeout, cancel)?;
+
+    if !status.success() {
+        let message = first_error_line(&stderr)
+            .unwrap_or_else(|| format!("exit status {}", status.code().unwrap_or(-1)));
+        return Err(UrlError::YtDlpFailed(message));
+    }
+    let text = String::from_utf8_lossy(&stdout);
+    parse_yt_dlp_json(&text)
+}
+
+fn run_command_with_timeout(
+    command: &mut Command,
+    timeout: Duration,
+    cancel: &ResolveCancel,
+) -> Result<(std::process::ExitStatus, Vec<u8>, Vec<u8>), UrlError> {
+    let mut child = command
+        .process_group(0)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -225,17 +246,12 @@ pub fn resolve_with_yt_dlp(
     let stdout_thread = thread::spawn(move || read_pipe_bounded(stdout_pipe, 16 << 20));
     let stderr_thread = thread::spawn(move || read_pipe_bounded(stderr_pipe, 256 << 10));
 
-    let status = wait_with_timeout(&mut child, timeout, cancel)?;
+    let wait_result = wait_with_timeout(&mut child, timeout, cancel);
     let stdout = stdout_thread.join().unwrap_or_default();
     let stderr = stderr_thread.join().unwrap_or_default();
+    let status = wait_result?;
 
-    if !status.success() {
-        let message = first_error_line(&stderr)
-            .unwrap_or_else(|| format!("exit status {}", status.code().unwrap_or(-1)));
-        return Err(UrlError::YtDlpFailed(message));
-    }
-    let text = String::from_utf8_lossy(&stdout);
-    parse_yt_dlp_json(&text)
+    Ok((status, stdout, stderr))
 }
 
 fn map_spawn_error(error: &io::Error) -> UrlError {
@@ -250,6 +266,7 @@ fn abort_child(
     child: &mut std::process::Child,
     error: UrlError,
 ) -> Result<std::process::ExitStatus, UrlError> {
+    let _ = kill_process_group(Pid::from_child(child), Signal::KILL);
     let _ = child.kill();
     let _ = child.wait();
     Err(error)
@@ -264,24 +281,32 @@ fn wait_with_timeout(
     if cancel.is_canceled() {
         return abort_child(child, UrlError::Canceled);
     }
-    if let Some(status) = child
-        .try_wait()
-        .map_err(|error| UrlError::YtDlpFailed(error.to_string()))?
-    {
-        return Ok(status);
+    match child.try_wait() {
+        Ok(Some(status)) => return Ok(status),
+        Ok(None) => {}
+        Err(error) => return abort_child(child, UrlError::YtDlpFailed(error.to_string())),
     }
-    let pidfd = pidfd_open(Pid::from_child(child), PidfdFlags::NONBLOCK)
-        .map_err(|error| UrlError::YtDlpFailed(io::Error::from(error).to_string()))?;
+    let pidfd = match pidfd_open(Pid::from_child(child), PidfdFlags::NONBLOCK) {
+        Ok(fd) => fd,
+        Err(error) => {
+            if let Ok(Some(status)) = child.try_wait() {
+                return Ok(status);
+            }
+            return abort_child(
+                child,
+                UrlError::YtDlpFailed(io::Error::from(error).to_string()),
+            );
+        }
+    };
 
     loop {
         if cancel.is_canceled() {
             return abort_child(child, UrlError::Canceled);
         }
-        if let Some(status) = child
-            .try_wait()
-            .map_err(|error| UrlError::YtDlpFailed(error.to_string()))?
-        {
-            return Ok(status);
+        match child.try_wait() {
+            Ok(Some(status)) => return Ok(status),
+            Ok(None) => {}
+            Err(error) => return abort_child(child, UrlError::YtDlpFailed(error.to_string())),
         }
         let Some(remaining) = deadline
             .checked_duration_since(Instant::now())

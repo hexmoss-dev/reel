@@ -954,3 +954,135 @@ fn parse_yt_dlp_json_rejects_audio_only_hls_renditions_without_vcodec() {
         Err(UrlError::NoPlayableStream)
     ));
 }
+
+struct GrandchildGuard(Option<Pid>);
+
+impl Drop for GrandchildGuard {
+    fn drop(&mut self) {
+        if let Some(pid) = self.0 {
+            let _ = rustix::process::kill_process(pid, rustix::process::Signal::KILL);
+        }
+    }
+}
+
+fn wait_for_pid_file(path: &std::path::Path, limit: Duration) -> Pid {
+    let deadline = Instant::now() + limit;
+    while Instant::now() < deadline {
+        if let Ok(text) = std::fs::read_to_string(path)
+            && let Ok(raw) = text.trim().parse::<i32>()
+            && let Some(pid) = Pid::from_raw(raw)
+        {
+            return pid;
+        }
+        thread::sleep(Duration::from_millis(5));
+    }
+    panic!(
+        "grandchild pid file {} was not populated in time",
+        path.display()
+    );
+}
+
+fn process_is_dead(pid: Pid) -> bool {
+    if matches!(
+        rustix::process::test_kill_process(pid),
+        Err(rustix::io::Errno::SRCH)
+    ) {
+        return true;
+    }
+    let stat_path = format!("/proc/{}/stat", pid.as_raw_nonzero());
+    let Ok(stat) = std::fs::read_to_string(stat_path) else {
+        return true;
+    };
+    let Some((_, after_comm)) = stat.rsplit_once(')') else {
+        return false;
+    };
+    matches!(
+        after_comm.trim_start().as_bytes().first(),
+        Some(b'Z' | b'X')
+    )
+}
+
+fn wait_until_dead(pid: Pid, limit: Duration) -> bool {
+    let deadline = Instant::now() + limit;
+    while Instant::now() < deadline {
+        if process_is_dead(pid) {
+            return true;
+        }
+        thread::sleep(Duration::from_millis(5));
+    }
+    process_is_dead(pid)
+}
+
+#[test]
+fn run_command_with_timeout_kills_process_group_on_cancel() {
+    use std::sync::{Arc, mpsc};
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let pid_file = dir.path().join("grandchild.pid");
+    let pid_file_watcher = pid_file.clone();
+
+    let cancel = Arc::new(ResolveCancel::new());
+    let cancel_worker = Arc::clone(&cancel);
+    let (tx, rx) = mpsc::channel();
+    let watcher = thread::spawn(move || {
+        let pid = wait_for_pid_file(&pid_file_watcher, Duration::from_secs(2));
+        let _ = tx.send(pid);
+        cancel_worker.cancel();
+    });
+
+    let mut command = Command::new("sh");
+    command
+        .arg("-c")
+        .arg(r#"sleep 30 & echo $! > "$1.tmp" && mv "$1.tmp" "$1"; wait"#)
+        .arg("_")
+        .arg(&pid_file);
+
+    let started = Instant::now();
+    let result = run_command_with_timeout(&mut command, Duration::from_secs(5), &cancel);
+    let elapsed = started.elapsed();
+
+    watcher.join().expect("watcher thread");
+    let grandchild_pid = rx.recv().expect("grandchild pid");
+    let _guard = GrandchildGuard(Some(grandchild_pid));
+
+    assert!(matches!(result, Err(UrlError::Canceled)));
+    assert!(
+        elapsed < Duration::from_secs(1),
+        "canceled command took too long to abort and join pipes: {elapsed:?}"
+    );
+    assert!(
+        wait_until_dead(grandchild_pid, Duration::from_millis(250)),
+        "grandchild process {grandchild_pid:?} survived cancel"
+    );
+}
+
+#[test]
+fn run_command_with_timeout_kills_process_group_on_timeout() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let pid_file = dir.path().join("grandchild.pid");
+    let cancel = ResolveCancel::new();
+
+    let mut command = Command::new("sh");
+    command
+        .arg("-c")
+        .arg(r#"sleep 30 & echo $! > "$1.tmp" && mv "$1.tmp" "$1"; wait"#)
+        .arg("_")
+        .arg(&pid_file);
+
+    let started = Instant::now();
+    let result = run_command_with_timeout(&mut command, Duration::from_millis(250), &cancel);
+    let elapsed = started.elapsed();
+
+    let grandchild_pid = wait_for_pid_file(&pid_file, Duration::from_millis(200));
+    let _guard = GrandchildGuard(Some(grandchild_pid));
+
+    assert!(matches!(result, Err(UrlError::YtDlpTimeout(_))));
+    assert!(
+        elapsed < Duration::from_secs(1),
+        "timed-out command took too long to abort and join pipes: {elapsed:?}"
+    );
+    assert!(
+        wait_until_dead(grandchild_pid, Duration::from_millis(250)),
+        "grandchild process {grandchild_pid:?} survived timeout"
+    );
+}
