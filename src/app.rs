@@ -5,10 +5,7 @@ mod tests;
 
 use std::{
     path::PathBuf,
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-    },
+    sync::Arc,
     time::{Duration, Instant},
 };
 
@@ -22,7 +19,7 @@ use crate::{
     state::{MIN_RESUME_SECS, MediaSource, ReelState, StateSaver},
     subtitles::LoadedSubtitle,
     tr,
-    url::{RemoteSubtitle, ResolvedStream, UrlError},
+    url::{RemoteSubtitle, ResolveCancel, ResolvedStream, UrlError},
 };
 
 use chrome::StageChrome;
@@ -186,7 +183,7 @@ pub struct Reel {
     next_subtitle_task_id: u64,
     active_task: Option<Task>,
     drop_resolve_task: Option<Task>,
-    yt_dlp_cancel: Option<Arc<AtomicBool>>,
+    yt_dlp_cancel: Option<Arc<ResolveCancel>>,
     sidecar_subtitle_task: Option<Task>,
     embedded_subtitle_task: Option<Task>,
     external_subtitle_tasks: Vec<(u64, Task)>,
@@ -534,7 +531,7 @@ impl Reel {
 
     fn stop_active_player(&mut self) {
         if let Some(cancel) = self.yt_dlp_cancel.take() {
-            cancel.store(true, Ordering::Release);
+            cancel.cancel();
         }
         self.drop_generation = self.drop_generation.wrapping_add(1);
         self.drop_resolve_task = None;
