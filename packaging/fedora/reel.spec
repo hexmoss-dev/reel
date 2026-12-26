@@ -7,7 +7,7 @@
 
 Name:           reel
 # The release workflow and Copr set Version to the tag they build.
-Version:        0.4.2
+Version:        0.4.3
 Release:        1%{?dist}
 Summary:        Watch videos
 
@@ -141,6 +141,10 @@ test -x %{buildroot}%{_bindir}/reel
 %{_datadir}/icons/hicolor/symbolic/apps/%{app_id}-symbolic.svg
 
 %changelog
+* Sat Dec 26 2026 sachesi <xsachesi@pm.me> - 0.4.3-1
+- Confirm before clearing recent history, stop periodic progress saves while paused or ended, and bound state and MP4 subtitle reads
+- Build against meridian-toolkit and meridian-media 0.9.0
+
 * Thu Dec 24 2026 sachesi <xsachesi@pm.me> - 0.4.2-1
 - Build against meridian-toolkit and meridian-media 0.8.3
 
