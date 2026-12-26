@@ -12,6 +12,8 @@ use std::{
     time::Duration,
 };
 
+use rustix::fs::{Mode, OFlags};
+
 use crate::{playback::is_subtitle_path, tr};
 
 const MAX_SUBTITLE_FILE_BYTES: u64 = 8 << 20;
@@ -92,14 +94,53 @@ pub fn discover_sidecar_subtitles(video_path: &Path) -> Vec<DiscoveredSubtitle> 
     exact
 }
 
+fn open_regular_nonblock(path: &Path) -> io::Result<(fs::File, fs::Metadata)> {
+    let fd = rustix::fs::open(
+        path,
+        OFlags::RDONLY | OFlags::NONBLOCK | OFlags::CLOEXEC,
+        Mode::empty(),
+    )
+    .map_err(io::Error::from)?;
+    let file = fs::File::from(fd);
+    let meta = file.metadata()?;
+    if !meta.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("{} is not a regular file", path.display()),
+        ));
+    }
+    Ok((file, meta))
+}
+
 /// Reads and normalizes an external subtitle file from disk.
 ///
 /// # Errors
-/// Returns an [`io::Error`] if the file cannot be opened or read.
+/// Returns an [`io::Error`] if the file cannot be opened, is not a regular file,
+/// exceeds [`MAX_SUBTITLE_FILE_BYTES`], or cannot be read.
 pub fn load_subtitle_file(path: &Path, label_override: Option<&str>) -> io::Result<LoadedSubtitle> {
-    let file = fs::File::open(path)?;
-    let mut bytes = Vec::new();
-    file.take(MAX_SUBTITLE_FILE_BYTES).read_to_end(&mut bytes)?;
+    let (file, meta) = open_regular_nonblock(path)?;
+    if meta.len() > MAX_SUBTITLE_FILE_BYTES {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!(
+                "subtitle file exceeds {MAX_SUBTITLE_FILE_BYTES} bytes: {}",
+                path.display()
+            ),
+        ));
+    }
+    let cap = usize::try_from(meta.len().min(MAX_SUBTITLE_FILE_BYTES)).unwrap_or(0);
+    let mut bytes = Vec::with_capacity(cap);
+    file.take(MAX_SUBTITLE_FILE_BYTES.saturating_add(1))
+        .read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > MAX_SUBTITLE_FILE_BYTES {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!(
+                "subtitle file exceeds {MAX_SUBTITLE_FILE_BYTES} bytes: {}",
+                path.display()
+            ),
+        ));
+    }
     let raw = String::from_utf8_lossy(&bytes);
     let content = normalize_subtitle_text(Some(path), &raw);
     let label = label_override
@@ -141,7 +182,7 @@ pub fn load_sidecar_subtitles(video_path: &Path) -> Vec<LoadedSubtitle> {
 
 /// Extracts embedded text subtitle tracks from a local MKV or MP4 container.
 pub fn extract_embedded_subtitles(video_path: &Path) -> Vec<LoadedSubtitle> {
-    let Ok(mut file) = fs::File::open(video_path) else {
+    let Ok((mut file, _)) = open_regular_nonblock(video_path) else {
         return Vec::new();
     };
     let mut header = [0_u8; 8];

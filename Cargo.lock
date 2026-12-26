@@ -2289,6 +2289,7 @@ dependencies = [
  "meridian-loop",
  "meridian-media",
  "meridian-toolkit",
+ "rustix",
  "serde",
  "serde_json",
  "tempfile",
