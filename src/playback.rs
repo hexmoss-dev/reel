@@ -86,8 +86,29 @@ fn dir_identity(path: &Path) -> Option<DirKey> {
     fs::canonicalize(path).ok()
 }
 
+const MAX_SCANNED_DIRS: usize = 1024;
+const MAX_SCANNED_ENTRIES: usize = 50_000;
+
+struct ScanBudget {
+    dirs_left: usize,
+    entries_left: usize,
+}
+
 fn find_first_video(dir: &Path, depth: usize, visited: &mut HashSet<DirKey>) -> Option<PathBuf> {
-    if depth > MAX_FOLDER_DEPTH {
+    let mut budget = ScanBudget {
+        dirs_left: MAX_SCANNED_DIRS,
+        entries_left: MAX_SCANNED_ENTRIES,
+    };
+    find_first_video_bounded(dir, depth, visited, &mut budget)
+}
+
+fn find_first_video_bounded(
+    dir: &Path,
+    depth: usize,
+    visited: &mut HashSet<DirKey>,
+    budget: &mut ScanBudget,
+) -> Option<PathBuf> {
+    if depth > MAX_FOLDER_DEPTH || budget.dirs_left == 0 || budget.entries_left == 0 {
         return None;
     }
     if let Some(key) = dir_identity(dir)
@@ -95,18 +116,34 @@ fn find_first_video(dir: &Path, depth: usize, visited: &mut HashSet<DirKey>) -> 
     {
         return None;
     }
+    budget.dirs_left -= 1;
     let entries = fs::read_dir(dir).ok()?;
     let mut videos = Vec::new();
     let mut subdirs = Vec::new();
     for entry in entries.flatten() {
+        if budget.entries_left == 0 {
+            break;
+        }
+        budget.entries_left -= 1;
         if entry.file_name().as_encoded_bytes().starts_with(b".") {
             continue;
         }
+        let Ok(kind) = entry.file_type() else {
+            continue;
+        };
         let path = entry.path();
-        if path.is_dir() {
+        if kind.is_dir() {
             subdirs.push(path);
-        } else if path.is_file() && is_video_path(&path) {
-            videos.push(path);
+        } else if kind.is_file() {
+            if is_video_path(&path) {
+                videos.push(path);
+            }
+        } else if kind.is_symlink() {
+            if path.is_dir() {
+                subdirs.push(path);
+            } else if is_video_path(&path) && path.is_file() {
+                videos.push(path);
+            }
         }
     }
     if let Some(first) = videos.into_iter().min_by(|a, b| natural_path_cmp(a, b)) {
@@ -115,7 +152,7 @@ fn find_first_video(dir: &Path, depth: usize, visited: &mut HashSet<DirKey>) -> 
     subdirs.sort_by(|a, b| natural_path_cmp(a, b));
     subdirs
         .into_iter()
-        .find_map(|subdir| find_first_video(&subdir, depth + 1, visited))
+        .find_map(|subdir| find_first_video_bounded(&subdir, depth + 1, visited, budget))
 }
 
 fn natural_path_cmp(left: &Path, right: &Path) -> Ordering {
