@@ -26,6 +26,8 @@ use crate::tr;
 
 const STATE_VERSION: u32 = 1;
 const MAX_RECENTS: usize = 24;
+/// Bounds temporary filename retries when replacing `state.json`.
+const MAX_TMP_ATTEMPTS: usize = 64;
 /// Caps persisted state reads so a corrupted or adversarial file cannot
 /// exhaust memory at startup.
 pub const MAX_STATE_BYTES: u64 = 1024 * 1024;
@@ -259,16 +261,20 @@ impl ReelState {
         let Ok(json) = serde_json::to_vec_pretty(self) else {
             return;
         };
-        let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
-        let tmp = parent.join(format!("state.{}.{seq}.tmp", std::process::id()));
-        if let Err(error) = write_and_sync(&tmp, &json) {
-            let _ = fs::remove_file(&tmp);
-            tracing::warn!("cannot write state file {}: {error}", tmp.display());
-            return;
-        }
+        let tmp = match write_temp_exclusive(parent, &json) {
+            Ok(tmp) => tmp,
+            Err(error) => {
+                tracing::warn!("cannot write state file in {}: {error}", parent.display());
+                return;
+            }
+        };
         if let Err(error) = fs::rename(&tmp, path) {
             let _ = fs::remove_file(&tmp);
             tracing::warn!("cannot replace state file {}: {error}", path.display());
+            return;
+        }
+        if let Ok(dir) = File::open(parent) {
+            let _ = dir.sync_all();
         }
     }
 
@@ -383,10 +389,32 @@ pub fn effective_resume_ms(position: Duration, duration: Duration, ended: bool) 
     u64::try_from(position.as_millis()).unwrap_or(u64::MAX)
 }
 
-fn write_and_sync(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    let mut file = File::create(path)?;
-    file.write_all(bytes)?;
-    file.sync_all()
+fn write_temp_exclusive(parent: &Path, bytes: &[u8]) -> std::io::Result<PathBuf> {
+    let pid = std::process::id();
+    for _ in 0..MAX_TMP_ATTEMPTS {
+        let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+        let tmp = parent.join(format!("state.{pid}.{seq}.tmp"));
+        let mut options = OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(target_os = "linux")]
+        options.mode(0o600);
+        match options.open(&tmp) {
+            Ok(mut file) => {
+                let result = file.write_all(bytes).and_then(|()| file.sync_all());
+                if let Err(error) = result {
+                    let _ = fs::remove_file(&tmp);
+                    return Err(error);
+                }
+                return Ok(tmp);
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Err(std::io::Error::new(
+        std::io::ErrorKind::AlreadyExists,
+        "exhausted temporary state file names",
+    ))
 }
 
 struct SaverQueue {
