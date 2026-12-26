@@ -139,3 +139,27 @@ fn load_subtitle_file_and_embedded_reject_fifo_without_blocking() {
         panic!("extract_embedded_subtitles blocked on FIFO");
     }
 }
+
+#[test]
+fn discover_sidecar_subtitles_follows_file_symlinks_and_skips_dirs_and_broken_links() {
+    let dir = tempfile::tempdir().unwrap();
+    let video = dir.path().join("movie.mkv");
+    fs::write(&video, b"").unwrap();
+
+    let target = dir.path().join("shared.srt");
+    fs::write(&target, b"").unwrap();
+    std::os::unix::fs::symlink(&target, dir.path().join("movie.en.srt")).unwrap();
+    std::os::unix::fs::symlink(
+        dir.path().join("missing.srt"),
+        dir.path().join("movie.fr.srt"),
+    )
+    .unwrap();
+    fs::create_dir(dir.path().join("movie.de.srt")).unwrap();
+
+    let found = discover_sidecar_subtitles(&video);
+    let names: Vec<&str> = found
+        .iter()
+        .filter_map(|sub| sub.path.file_name().and_then(|n| n.to_str()))
+        .collect();
+    assert_eq!(names, vec!["movie.en.srt"]);
+}
