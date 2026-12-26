@@ -80,3 +80,62 @@ fn extract_embedded_subtitles_ignores_non_mkv_mp4_containers() {
         );
     }
 }
+
+#[test]
+fn load_subtitle_file_rejects_oversized_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("oversized.srt");
+    let prefix = "1\n00:00:01,000 --> 00:00:02,000\nHello\n\n";
+    let max_bytes = usize::try_from(MAX_SUBTITLE_FILE_BYTES).unwrap();
+    let mut raw = String::with_capacity(max_bytes + 16);
+    raw.push_str(prefix);
+    raw.extend(std::iter::repeat_n(' ', max_bytes + 1 - prefix.len()));
+    fs::write(&path, raw).unwrap();
+
+    let err = load_subtitle_file(&path, None)
+        .expect_err("subtitle file exceeding MAX_SUBTITLE_FILE_BYTES must fail");
+    assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+}
+
+#[test]
+fn load_subtitle_file_and_embedded_reject_fifo_without_blocking() {
+    use std::{fs::OpenOptions, process::Command, sync::mpsc, thread};
+
+    let dir = tempfile::tempdir().unwrap();
+    let fifo_path = dir.path().join("sub.srt");
+    let status = Command::new("mkfifo").arg(&fifo_path).status().unwrap();
+    assert!(status.success(), "mkfifo failed");
+
+    let (tx, rx) = mpsc::channel();
+    let sub_fifo = fifo_path.clone();
+    let handle = thread::spawn(move || {
+        let res = load_subtitle_file(&sub_fifo, None);
+        let _ = tx.send(res);
+    });
+    if let Ok(res) = rx.recv_timeout(Duration::from_millis(500)) {
+        handle.join().unwrap();
+        assert!(res.is_err(), "load_subtitle_file must reject FIFO");
+    } else {
+        drop(OpenOptions::new().write(true).open(&fifo_path));
+        let _ = handle.join();
+        panic!("load_subtitle_file blocked on FIFO");
+    }
+
+    let (tx, rx) = mpsc::channel();
+    let video_fifo = fifo_path.clone();
+    let handle = thread::spawn(move || {
+        let tracks = extract_embedded_subtitles(&video_fifo);
+        let _ = tx.send(tracks);
+    });
+    if let Ok(tracks) = rx.recv_timeout(Duration::from_millis(500)) {
+        handle.join().unwrap();
+        assert!(
+            tracks.is_empty(),
+            "extract_embedded_subtitles must reject FIFO"
+        );
+    } else {
+        drop(OpenOptions::new().write(true).open(&fifo_path));
+        let _ = handle.join();
+        panic!("extract_embedded_subtitles blocked on FIFO");
+    }
+}
