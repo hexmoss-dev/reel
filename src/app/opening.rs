@@ -1,6 +1,6 @@
 use std::{
     path::PathBuf,
-    sync::{Arc, atomic::AtomicBool},
+    sync::Arc,
     time::{Duration, Instant},
 };
 
@@ -16,7 +16,7 @@ use crate::{
     state::{MIN_RESUME_SECS, MediaSource},
     subtitles::{self, LoadedSubtitle},
     tr,
-    url::{self, RemoteSubtitle, ResolvedStream, UrlKind, YT_DLP_TIMEOUT},
+    url::{self, RemoteSubtitle, ResolveCancel, ResolvedStream, UrlKind, YT_DLP_TIMEOUT},
 };
 
 use super::{
@@ -199,7 +199,7 @@ impl Reel {
             title,
             resolving_url: true,
         };
-        let cancel = Arc::new(AtomicBool::new(false));
+        let cancel = Arc::new(ResolveCancel::new());
         self.yt_dlp_cancel = Some(Arc::clone(&cancel));
         self.active_task = Some(self.sender.spawn(async move {
             let result = meridian_loop::off_thread(move || {

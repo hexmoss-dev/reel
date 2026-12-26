@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use super::*;
 
 #[test]
@@ -770,13 +772,67 @@ fn wait_with_timeout_kills_child_when_canceled() {
         .stderr(Stdio::null())
         .spawn()
         .expect("spawn sleep");
-    let cancel = AtomicBool::new(true);
+    let cancel = ResolveCancel::new();
+    cancel.cancel();
     let started = Instant::now();
     let result = wait_with_timeout(&mut child, Duration::from_secs(10), &cancel);
     assert!(matches!(result, Err(UrlError::Canceled)));
     assert!(
         started.elapsed() < Duration::from_secs(1),
         "cancel must terminate subprocess immediately"
+    );
+}
+
+#[test]
+fn wait_with_timeout_wakes_promptly_on_async_cancel_and_handles_exit_and_timeout() {
+    use std::sync::{Arc, mpsc};
+
+    let mut fast = Command::new("true")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("spawn true");
+    let no_cancel = ResolveCancel::new();
+    let status = wait_with_timeout(&mut fast, Duration::from_secs(2), &no_cancel)
+        .expect("fast child exits cleanly");
+    assert!(status.success());
+
+    let mut slow = Command::new("sleep")
+        .arg("10")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("spawn sleep");
+    let timed_out = wait_with_timeout(&mut slow, Duration::from_millis(60), &no_cancel);
+    assert!(matches!(timed_out, Err(UrlError::YtDlpTimeout(_))));
+
+    let mut canceled_child = Command::new("sleep")
+        .arg("10")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("spawn sleep");
+    let cancel = Arc::new(ResolveCancel::new());
+    let cancel_worker = Arc::clone(&cancel);
+    let (tx, rx) = mpsc::channel();
+    let trigger = thread::spawn(move || {
+        thread::sleep(Duration::from_millis(2));
+        let fired = Instant::now();
+        cancel_worker.cancel();
+        let _ = tx.send(fired);
+    });
+    let res = wait_with_timeout(&mut canceled_child, Duration::from_secs(5), &cancel);
+    let finished = Instant::now();
+    trigger.join().unwrap();
+    let fired = rx.recv().unwrap();
+    assert!(matches!(res, Err(UrlError::Canceled)));
+    let wake_latency = finished.saturating_duration_since(fired);
+    assert!(
+        wake_latency < Duration::from_millis(12),
+        "wait_with_timeout must wake via kernel readiness instead of 25 ms sleep polling (latency: {wake_latency:?})"
     );
 }
 
