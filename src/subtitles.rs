@@ -64,7 +64,13 @@ pub fn discover_sidecar_subtitles(video_path: &Path) -> Vec<DiscoveredSubtitle> 
 
     for entry in entries.flatten() {
         let path = entry.path();
-        if !path.is_file() || !is_subtitle_path(&path) {
+        if !is_subtitle_path(&path) {
+            continue;
+        }
+        let is_regular = entry
+            .file_type()
+            .is_ok_and(|kind| kind.is_file() || (kind.is_symlink() && path.is_file()));
+        if !is_regular {
             continue;
         }
         let Some(cand_stem) = path.file_stem().and_then(|s| s.to_str()) else {
