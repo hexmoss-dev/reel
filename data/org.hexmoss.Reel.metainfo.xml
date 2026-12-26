@@ -77,6 +77,13 @@
     </screenshot>
   </screenshots>
   <releases>
+    <release version="0.4.3" date="2026-12-26">
+      <description>
+        <p>Clearing recent history asks for confirmation with item and saved-position counts, playback no longer rewrites progress on disk while paused or ended, toolbar hover tracking skips per-pixel pointer updates over playing video, MP4 subtitle extraction caps at 32 tracks, state loading rejects non-regular or oversized files, and Video Player builds against meridian-toolkit and meridian-media 0.9.0.</p>
+        <p xml:lang="uk">Очищення історії недавніх файлів запитує підтвердження з кількістю елементів і збережених позицій, відтворення більше не перезаписує прогрес на диску під час паузи чи завершення, відстеження наведення на панель інструментів не надсилає попіксельні події над відео, видобування субтитрів MP4 обмежено 32 доріжками, завантаження стану відхиляє нерегулярні або надто великі файли, а Відеоплеєр збирається з meridian-toolkit і meridian-media 0.9.0.</p>
+        <p xml:lang="ru">Очистка истории недавних файлов запрашивает подтверждение с числом элементов и сохранённых позиций, воспроизведение больше не перезаписывает прогресс на диске при паузе или завершении, отслеживание наведения на панель инструментов не отправляет попиксельные события поверх видео, извлечение субтитров MP4 ограничено 32 дорожками, загрузка состояния отклоняет нерегулярные или слишком большие файлы, а Видеоплеер собирается с meridian-toolkit и meridian-media 0.9.0.</p>
+      </description>
+    </release>
     <release version="0.4.2" date="2026-12-24">
       <description>
         <p>Video Player builds against meridian-toolkit and meridian-media 0.8.3.</p>
