@@ -1,4 +1,4 @@
-use std::{cell::Cell, rc::Rc, time::Duration};
+use std::{cell::Cell, rc::Rc, sync::OnceLock, time::Duration};
 
 use meridian_toolkit::{TOOLBAR, prelude::*, toolbar_height, video::VideoEvent};
 
@@ -9,6 +9,7 @@ use super::{Message, Reel, Session};
 const DEFAULT_WIDTH: f32 = 960.0;
 const DEFAULT_HEIGHT: f32 = 600.0;
 const JUMP_SEEK_STEP: Duration = Duration::from_secs(10);
+static SHORTCUT_SECTIONS: OnceLock<Vec<ShortcutSection>> = OnceLock::new();
 
 pub(crate) struct StageChrome {
     pub fullscreen: bool,
@@ -110,41 +111,45 @@ impl Reel {
     }
 
     fn shortcuts() -> Vec<ShortcutSection> {
-        let pair = |label: String, keys: &[&str]| {
-            (
-                label,
-                keys.iter().map(|key| (*key).to_owned()).collect::<Vec<_>>(),
-            )
-        };
-        vec![
-            ShortcutSection {
-                title: tr!("shortcut-section-playback"),
-                shortcuts: vec![
-                    pair(tr!("shortcut-play-pause"), &["space", "k"]),
-                    pair(tr!("shortcut-seek-forward"), &["Right"]),
-                    pair(tr!("shortcut-seek-backward"), &["Left"]),
-                    pair(tr!("shortcut-jump-forward"), &["l"]),
-                    pair(tr!("shortcut-jump-backward"), &["j"]),
-                    pair(tr!("shortcut-volume-up"), &["Up"]),
-                    pair(tr!("shortcut-volume-down"), &["Down"]),
-                    pair(tr!("shortcut-mute"), &["m"]),
-                    pair(tr!("shortcut-speed-up"), &["bracketright"]),
-                    pair(tr!("shortcut-speed-down"), &["bracketleft"]),
-                ],
-            },
-            ShortcutSection {
-                title: tr!("shortcut-section-window"),
-                shortcuts: vec![
-                    pair(tr!("shortcut-fullscreen"), &["f", "F11"]),
-                    pair(tr!("shortcut-exit-fullscreen"), &["Escape"]),
-                    pair(tr!("action-back-to-start"), &["<Alt>Left"]),
-                    pair(tr!("action-open-file"), &["<Control>o"]),
-                    pair(tr!("action-open-url"), &["<Control>l"]),
-                    pair(tr!("action-paste"), &["<Control>v"]),
-                    pair(tr!("action-load-subtitles"), &["<Control><Shift>s"]),
-                ],
-            },
-        ]
+        SHORTCUT_SECTIONS
+            .get_or_init(|| {
+                let pair = |label: String, keys: &[&str]| {
+                    (
+                        label,
+                        keys.iter().map(|key| (*key).to_owned()).collect::<Vec<_>>(),
+                    )
+                };
+                vec![
+                    ShortcutSection {
+                        title: tr!("shortcut-section-playback"),
+                        shortcuts: vec![
+                            pair(tr!("shortcut-play-pause"), &["space", "k"]),
+                            pair(tr!("shortcut-seek-forward"), &["Right"]),
+                            pair(tr!("shortcut-seek-backward"), &["Left"]),
+                            pair(tr!("shortcut-jump-forward"), &["l"]),
+                            pair(tr!("shortcut-jump-backward"), &["j"]),
+                            pair(tr!("shortcut-volume-up"), &["Up"]),
+                            pair(tr!("shortcut-volume-down"), &["Down"]),
+                            pair(tr!("shortcut-mute"), &["m"]),
+                            pair(tr!("shortcut-speed-up"), &["bracketright"]),
+                            pair(tr!("shortcut-speed-down"), &["bracketleft"]),
+                        ],
+                    },
+                    ShortcutSection {
+                        title: tr!("shortcut-section-window"),
+                        shortcuts: vec![
+                            pair(tr!("shortcut-fullscreen"), &["f", "F11"]),
+                            pair(tr!("shortcut-exit-fullscreen"), &["Escape"]),
+                            pair(tr!("action-back-to-start"), &["<Alt>Left"]),
+                            pair(tr!("action-open-file"), &["<Control>o"]),
+                            pair(tr!("action-open-url"), &["<Control>l"]),
+                            pair(tr!("action-paste"), &["<Control>v"]),
+                            pair(tr!("action-load-subtitles"), &["<Control><Shift>s"]),
+                        ],
+                    },
+                ]
+            })
+            .clone()
     }
 }
 
