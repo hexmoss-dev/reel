@@ -43,6 +43,7 @@ BuildRequires:  cmake
 # Reel runs in a meridian session with Vulkan rendering and optional software
 # video decoders plus yt-dlp for web video URLs.
 Requires:       meridian
+Requires:       meridian-picture-loader%{?_isa}
 Requires:       vulkan-loader%{?_isa}
 Requires:       hicolor-icon-theme
 Recommends:     libdav1d%{?_isa}
