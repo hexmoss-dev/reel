@@ -163,3 +163,22 @@ fn discover_sidecar_subtitles_follows_file_symlinks_and_skips_dirs_and_broken_li
         .collect();
     assert_eq!(names, vec!["movie.en.srt"]);
 }
+
+#[test]
+fn normalize_subtitle_text_handles_lf_crlf_bare_cr_and_vtt_timestamps() {
+    let lf = "WEBVTT\n\n00:00:01.000 --> 00:00:03.500\n  Plain line  \n{\\i1}Styled\\NLine two\n";
+    let crlf = lf.replace('\n', "\r\n");
+    let bare_cr = lf.replace('\n', "\r");
+
+    let expected = "WEBVTT\n\n00:00:01.000 --> 00:00:03.500\nPlain line\nStyled\nLine two\n";
+    assert_eq!(normalize_subtitle_text(None, lf), expected);
+    assert_eq!(normalize_subtitle_text(None, &crlf), expected);
+    assert_eq!(normalize_subtitle_text(None, &bare_cr), expected);
+
+    let vtt = cues_to_vtt(&[PlainCue {
+        start: Duration::from_millis(3_661_042),
+        end: Duration::from_millis(3_665_500),
+        text: "  Hour cue  ".to_owned(),
+    }]);
+    assert_eq!(vtt, "WEBVTT\n\n01:01:01.042 --> 01:01:05.500\nHour cue\n\n");
+}

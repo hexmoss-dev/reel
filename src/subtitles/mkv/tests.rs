@@ -183,3 +183,93 @@ fn extract_from_reader_preserves_earlier_cues_on_truncated_trailing_cluster() {
     assert_eq!(parsed.cues().len(), 1);
     assert_eq!(parsed.cues()[0].lines, vec!["Before truncation"]);
 }
+
+struct CountingReader {
+    inner: Cursor<Vec<u8>>,
+    seek_calls: usize,
+    pos_calls: usize,
+    start_seeks: usize,
+}
+
+impl CountingReader {
+    fn new(data: Vec<u8>) -> Self {
+        Self {
+            inner: Cursor::new(data),
+            seek_calls: 0,
+            pos_calls: 0,
+            start_seeks: 0,
+        }
+    }
+}
+
+impl Read for CountingReader {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        self.inner.read(buf)
+    }
+}
+
+impl Seek for CountingReader {
+    fn seek(&mut self, pos: SeekFrom) -> std::io::Result<u64> {
+        self.seek_calls += 1;
+        match pos {
+            SeekFrom::Current(0) => self.pos_calls += 1,
+            SeekFrom::Start(_) => self.start_seeks += 1,
+            _ => {}
+        }
+        self.inner.seek(pos)
+    }
+}
+
+#[test]
+fn buffered_cluster_scan_avoids_stream_position_and_start_seeks() {
+    let ebml = ebml_elem(&[0x1A, 0x45, 0xDF, 0xA3], &[]);
+    let track_entry = ebml_elem(
+        &[0xAE],
+        &[
+            ebml_elem(&[0xD7], &[3]),
+            ebml_elem(&[0x83], &[0x11]),
+            ebml_elem(&[0x86], b"S_TEXT/UTF8"),
+            ebml_elem(&[0x22, 0xB5, 0x9C], b"eng"),
+        ]
+        .concat(),
+    );
+    let tracks = ebml_elem(&[0x16, 0x54, 0xAE, 0x6B], &track_entry);
+
+    let mut cluster_body = ebml_elem(&[0xE7], &[0x03, 0xE8]);
+    let mut video_frame = vec![0x81, 0x00, 0x00, 0x00];
+    video_frame.resize(48, 0x5A);
+    let video_block = ebml_elem(&[0xA3], &video_frame);
+    for idx in 0..500_u16 {
+        cluster_body.extend_from_slice(&video_block);
+        if idx % 100 == 0 {
+            let mut sub = vec![0x83];
+            sub.extend_from_slice(&(idx * 10).to_be_bytes());
+            sub.push(0x00);
+            sub.extend_from_slice(format!("Cue {idx}").as_bytes());
+            cluster_body.extend_from_slice(&ebml_elem(&[0xA3], &sub));
+        }
+    }
+    let cluster = ebml_elem_u32_size(&[0x1F, 0x43, 0xB6, 0x75], &cluster_body);
+    let segment = ebml_elem_u32_size(&[0x18, 0x53, 0x80, 0x67], &[tracks, cluster].concat());
+    let data = [ebml, segment].concat();
+
+    let mut buffered =
+        std::io::BufReader::with_capacity(64 * 1024, CountingReader::new(data.clone()));
+    let extracted = extract_from_reader(&mut buffered).expect("parses mkv");
+    let counts = buffered.into_inner();
+    assert_eq!(counts.pos_calls, 0);
+    assert_eq!(counts.start_seeks, 1);
+    assert!(
+        counts.seek_calls <= 3,
+        "expected relative BufReader skips without syscalls, saw {} seeks",
+        counts.seek_calls
+    );
+    assert_eq!(extracted.len(), 1);
+    let parsed = Subtitles::parse(&extracted[0].content).expect("valid vtt");
+    assert_eq!(parsed.cues().len(), 5);
+    assert_eq!(parsed.cues()[0].lines, vec!["Cue 0"]);
+    assert_eq!(parsed.cues()[4].lines, vec!["Cue 400"]);
+
+    let truncated = &data[..data.len() - 10];
+    let _ = extract_from_reader(&mut Cursor::new(truncated));
+}

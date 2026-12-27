@@ -3,7 +3,7 @@
 
 use std::{
     collections::HashMap,
-    io::{Read, Seek, SeekFrom},
+    io::{self, Read, Seek, SeekFrom},
     time::Duration,
 };
 
@@ -44,6 +44,9 @@ const MAX_CUES_PER_TRACK: usize = 50_000;
 const MAX_TRACK_TEXT_BYTES: usize = 4 << 20;
 /// Caps cumulative extracted subtitle text across all tracks in one container.
 const MAX_TOTAL_SUBTITLE_BYTES: usize = 16 << 20;
+/// Forward skips up to this size drain through `Read` so `BufReader` keeps its
+/// buffered bytes instead of discarding the buffer on `Seek::seek`.
+const MAX_SKIP_READ_BYTES: u64 = 16 * 1024;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum TextCodec {
@@ -87,23 +90,88 @@ struct CueCollector<'a> {
     total_text_bytes: &'a mut usize,
 }
 
+struct TrackedReader<'a, R> {
+    inner: &'a mut R,
+    pos: Option<u64>,
+}
+
+impl<'a, R: Read + Seek> TrackedReader<'a, R> {
+    fn new(inner: &'a mut R, initial_pos: u64) -> Self {
+        Self {
+            inner,
+            pos: Some(initial_pos),
+        }
+    }
+
+    fn pos(&mut self) -> Option<u64> {
+        if let Some(pos) = self.pos {
+            return Some(pos);
+        }
+        let pos = self.inner.stream_position().ok()?;
+        self.pos = Some(pos);
+        Some(pos)
+    }
+
+    fn read_exact(&mut self, buf: &mut [u8]) -> io::Result<()> {
+        match self.inner.read_exact(buf) {
+            Ok(()) => {
+                if let Some(pos) = &mut self.pos {
+                    *pos = pos.saturating_add(buf.len() as u64);
+                }
+                Ok(())
+            }
+            Err(err) => {
+                self.pos = None;
+                Err(err)
+            }
+        }
+    }
+
+    fn seek_to(&mut self, target: u64) -> Option<()> {
+        if self.pos == Some(target) {
+            return Some(());
+        }
+        if let Some(cur) = self.pos
+            && target > cur
+            && target - cur <= MAX_SKIP_READ_BYTES
+        {
+            let mut remaining = (target - cur) as usize;
+            let mut scratch = [0_u8; 4096];
+            while remaining > 0 {
+                let chunk = remaining.min(scratch.len());
+                self.read_exact(&mut scratch[..chunk]).ok()?;
+                remaining -= chunk;
+            }
+            return Some(());
+        }
+        if self.inner.seek(SeekFrom::Start(target)).is_ok() {
+            self.pos = Some(target);
+            Some(())
+        } else {
+            self.pos = None;
+            None
+        }
+    }
+}
+
 pub(super) fn extract_from_reader<R: Read + Seek>(reader: &mut R) -> Option<Vec<LoadedSubtitle>> {
     let file_len = reader.seek(SeekFrom::End(0)).ok()?;
     reader.seek(SeekFrom::Start(0)).ok()?;
+    let mut reader = TrackedReader::new(reader, 0);
 
-    let (ebml_id, ebml_size) = read_element_header(reader, file_len)?;
+    let (ebml_id, ebml_size) = read_element_header(&mut reader, file_len)?;
     if ebml_id != ID_EBML {
         return None;
     }
-    skip_element(reader, ebml_size, file_len)?;
+    skip_element(&mut reader, ebml_size, file_len)?;
 
-    let (seg_id, seg_size) = read_element_header(reader, file_len)?;
+    let (seg_id, seg_size) = read_element_header(&mut reader, file_len)?;
     if seg_id != ID_SEGMENT {
         return None;
     }
     let seg_end = seg_size
         .known()
-        .and_then(|size| reader.stream_position().ok()?.checked_add(size))
+        .and_then(|size| reader.pos()?.checked_add(size))
         .map_or(file_len, |end| end.min(file_len));
 
     let mut scale_ns = DEFAULT_TIMESTAMP_SCALE_NS;
@@ -111,17 +179,17 @@ pub(super) fn extract_from_reader<R: Read + Seek>(reader: &mut R) -> Option<Vec<
     let mut track_index: HashMap<u64, usize> = HashMap::new();
     let mut total_text_bytes = 0_usize;
 
-    while reader.stream_position().ok()? < seg_end {
-        let Some((id, size)) = read_element_header(reader, seg_end) else {
+    while reader.pos().is_some_and(|pos| pos < seg_end) {
+        let Some((id, size)) = read_element_header(&mut reader, seg_end) else {
             break;
         };
-        let Some(end) = element_end(reader, size, seg_end) else {
+        let Some(end) = element_end(&mut reader, size, seg_end) else {
             break;
         };
         match id {
-            ID_INFO => parse_info(reader, end, &mut scale_ns)?,
+            ID_INFO => parse_info(&mut reader, end, &mut scale_ns)?,
             ID_TRACKS => {
-                parse_tracks(reader, end, &mut tracks, &mut track_index)?;
+                parse_tracks(&mut reader, end, &mut tracks, &mut track_index)?;
                 if tracks.is_empty() {
                     return Some(Vec::new());
                 }
@@ -136,10 +204,10 @@ pub(super) fn extract_from_reader<R: Read + Seek>(reader: &mut R) -> Option<Vec<
                     track_index: &track_index,
                     total_text_bytes: &mut total_text_bytes,
                 };
-                parse_cluster(reader, end, size == EbmlSize::Unknown, &mut collector);
+                parse_cluster(&mut reader, end, size == EbmlSize::Unknown, &mut collector);
             }
             _ => {
-                if reader.seek(SeekFrom::Start(end)).is_err() {
+                if reader.seek_to(end).is_none() {
                     break;
                 }
             }
@@ -162,8 +230,12 @@ pub(super) fn extract_from_reader<R: Read + Seek>(reader: &mut R) -> Option<Vec<
     Some(loaded)
 }
 
-fn parse_info<R: Read + Seek>(reader: &mut R, end: u64, scale_ns: &mut u64) -> Option<()> {
-    while reader.stream_position().ok()? < end {
+fn parse_info<R: Read + Seek>(
+    reader: &mut TrackedReader<'_, R>,
+    end: u64,
+    scale_ns: &mut u64,
+) -> Option<()> {
+    while reader.pos()? < end {
         let (id, size) = read_element_header(reader, end)?;
         let child_end = element_end(reader, size, end)?;
         if id == ID_TIMESTAMP_SCALE
@@ -172,19 +244,19 @@ fn parse_info<R: Read + Seek>(reader: &mut R, end: u64, scale_ns: &mut u64) -> O
         {
             *scale_ns = val;
         } else {
-            reader.seek(SeekFrom::Start(child_end)).ok()?;
+            reader.seek_to(child_end)?;
         }
     }
     Some(())
 }
 
 fn parse_tracks<R: Read + Seek>(
-    reader: &mut R,
+    reader: &mut TrackedReader<'_, R>,
     end: u64,
     tracks: &mut Vec<SubTrack>,
     track_index: &mut HashMap<u64, usize>,
 ) -> Option<()> {
-    while reader.stream_position().ok()? < end {
+    while reader.pos()? < end {
         let (id, size) = read_element_header(reader, end)?;
         let child_end = element_end(reader, size, end)?;
         if id == ID_TRACK_ENTRY && tracks.len() < MAX_SUBTITLE_TRACKS {
@@ -193,13 +265,16 @@ fn parse_tracks<R: Read + Seek>(
                 tracks.push(track);
             }
         } else {
-            reader.seek(SeekFrom::Start(child_end)).ok()?;
+            reader.seek_to(child_end)?;
         }
     }
     Some(())
 }
 
-fn parse_track_entry<R: Read + Seek>(reader: &mut R, end: u64) -> Option<TrackEntry> {
+fn parse_track_entry<R: Read + Seek>(
+    reader: &mut TrackedReader<'_, R>,
+    end: u64,
+) -> Option<TrackEntry> {
     let mut number = 0_u64;
     let mut track_type = 0_u64;
     let mut codec_id = String::new();
@@ -208,7 +283,7 @@ fn parse_track_entry<R: Read + Seek>(reader: &mut R, end: u64) -> Option<TrackEn
     let mut name: Option<String> = None;
     let mut has_content_encoding = false;
 
-    while reader.stream_position().ok()? < end {
+    while reader.pos()? < end {
         let (id, size) = read_element_header(reader, end)?;
         let child_end = element_end(reader, size, end)?;
         match id {
@@ -220,10 +295,10 @@ fn parse_track_entry<R: Read + Seek>(reader: &mut R, end: u64) -> Option<TrackEn
             ID_NAME => name = Some(read_string(reader, size.known()?)?),
             ID_CONTENT_ENCODINGS => {
                 has_content_encoding = true;
-                reader.seek(SeekFrom::Start(child_end)).ok()?;
+                reader.seek_to(child_end)?;
             }
             _ => {
-                reader.seek(SeekFrom::Start(child_end)).ok()?;
+                reader.seek_to(child_end)?;
             }
         }
     }
@@ -264,21 +339,21 @@ fn is_segment_child(id: u32) -> bool {
 }
 
 fn parse_cluster<R: Read + Seek>(
-    reader: &mut R,
+    reader: &mut TrackedReader<'_, R>,
     end: u64,
     unknown_size: bool,
     collector: &mut CueCollector<'_>,
 ) {
     let mut cluster_ts = 0_u64;
-    while reader.stream_position().is_ok_and(|pos| pos < end) {
-        let Ok(elem_start) = reader.stream_position() else {
+    while reader.pos().is_some_and(|pos| pos < end) {
+        let Some(elem_start) = reader.pos() else {
             break;
         };
         let Some((id, size)) = read_element_header(reader, end) else {
             break;
         };
         if unknown_size && is_segment_child(id) {
-            let _ = reader.seek(SeekFrom::Start(elem_start));
+            let _ = reader.seek_to(elem_start);
             break;
         }
         let Some(child_end) = element_end(reader, size, end) else {
@@ -304,7 +379,7 @@ fn parse_cluster<R: Read + Seek>(
                 parse_block_group(reader, child_end, cluster_ts, collector);
             }
             _ => {
-                if reader.seek(SeekFrom::Start(child_end)).is_err() {
+                if reader.seek_to(child_end).is_none() {
                     break;
                 }
             }
@@ -313,7 +388,7 @@ fn parse_cluster<R: Read + Seek>(
 }
 
 fn parse_block_group<R: Read + Seek>(
-    reader: &mut R,
+    reader: &mut TrackedReader<'_, R>,
     end: u64,
     cluster_ts: u64,
     collector: &mut CueCollector<'_>,
@@ -321,7 +396,7 @@ fn parse_block_group<R: Read + Seek>(
     let mut matched_block: Option<(u64, Vec<u8>)> = None;
     let mut duration_ticks: Option<u64> = None;
 
-    while reader.stream_position().is_ok_and(|pos| pos < end) {
+    while reader.pos().is_some_and(|pos| pos < end) {
         let Some((id, size)) = read_element_header(reader, end) else {
             break;
         };
@@ -342,7 +417,7 @@ fn parse_block_group<R: Read + Seek>(
                 duration_ticks = size.known().and_then(|s| read_uint(reader, s));
             }
             _ => {
-                if reader.seek(SeekFrom::Start(child_end)).is_err() {
+                if reader.seek_to(child_end).is_none() {
                     break;
                 }
             }
@@ -361,22 +436,22 @@ enum BlockMatch {
 /// Peeks the block's leading track-number VINT and seeks past non-subtitle
 /// blocks without reading or allocating video/audio frame payloads.
 fn read_matching_block<R: Read + Seek>(
-    reader: &mut R,
+    reader: &mut TrackedReader<'_, R>,
     block_end: u64,
     track_index: &HashMap<u64, usize>,
 ) -> Option<BlockMatch> {
     let Some(track_num) = read_vint(reader, block_end) else {
-        reader.seek(SeekFrom::Start(block_end)).ok()?;
+        reader.seek_to(block_end)?;
         return Some(BlockMatch::Skipped);
     };
     if !track_index.contains_key(&track_num) {
-        reader.seek(SeekFrom::Start(block_end)).ok()?;
+        reader.seek_to(block_end)?;
         return Some(BlockMatch::Skipped);
     }
-    let pos = reader.stream_position().ok()?;
+    let pos = reader.pos()?;
     let remaining = block_end.saturating_sub(pos);
     let Some(body) = read_bytes_bounded(reader, remaining) else {
-        reader.seek(SeekFrom::Start(block_end)).ok()?;
+        reader.seek_to(block_end)?;
         return Some(BlockMatch::Skipped);
     };
     Some(BlockMatch::Matched(track_num, body))
@@ -445,8 +520,12 @@ fn ticks_to_duration(ticks: u64, scale_ns: u64) -> Duration {
     Duration::from_millis(millis)
 }
 
-fn element_end<R: Seek>(reader: &mut R, size: EbmlSize, limit: u64) -> Option<u64> {
-    let pos = reader.stream_position().ok()?;
+fn element_end<R: Read + Seek>(
+    reader: &mut TrackedReader<'_, R>,
+    size: EbmlSize,
+    limit: u64,
+) -> Option<u64> {
+    let pos = reader.pos()?;
     Some(
         size.known()
             .and_then(|s| pos.checked_add(s))
@@ -454,14 +533,20 @@ fn element_end<R: Seek>(reader: &mut R, size: EbmlSize, limit: u64) -> Option<u6
     )
 }
 
-fn skip_element<R: Seek>(reader: &mut R, size: EbmlSize, limit: u64) -> Option<()> {
+fn skip_element<R: Read + Seek>(
+    reader: &mut TrackedReader<'_, R>,
+    size: EbmlSize,
+    limit: u64,
+) -> Option<()> {
     let end = element_end(reader, size, limit)?;
-    reader.seek(SeekFrom::Start(end)).ok()?;
-    Some(())
+    reader.seek_to(end)
 }
 
-fn read_element_header<R: Read + Seek>(reader: &mut R, limit: u64) -> Option<(u32, EbmlSize)> {
-    if reader.stream_position().ok()? >= limit {
+fn read_element_header<R: Read + Seek>(
+    reader: &mut TrackedReader<'_, R>,
+    limit: u64,
+) -> Option<(u32, EbmlSize)> {
+    if reader.pos()? >= limit {
         return None;
     }
     let id = read_ebml_id(reader)?;
@@ -469,7 +554,7 @@ fn read_element_header<R: Read + Seek>(reader: &mut R, limit: u64) -> Option<(u3
     Some((id, size))
 }
 
-fn read_ebml_id<R: Read>(reader: &mut R) -> Option<u32> {
+fn read_ebml_id<R: Read + Seek>(reader: &mut TrackedReader<'_, R>) -> Option<u32> {
     let mut first = [0_u8; 1];
     reader.read_exact(&mut first).ok()?;
     let leading = first[0].leading_zeros();
@@ -485,7 +570,7 @@ fn read_ebml_id<R: Read>(reader: &mut R) -> Option<u32> {
     Some(id)
 }
 
-fn read_ebml_size<R: Read>(reader: &mut R) -> Option<EbmlSize> {
+fn read_ebml_size<R: Read + Seek>(reader: &mut TrackedReader<'_, R>) -> Option<EbmlSize> {
     let mut first = [0_u8; 1];
     reader.read_exact(&mut first).ok()?;
     let leading = first[0].leading_zeros();
@@ -508,8 +593,8 @@ fn read_ebml_size<R: Read>(reader: &mut R) -> Option<EbmlSize> {
     })
 }
 
-fn read_vint<R: Read + Seek>(reader: &mut R, limit: u64) -> Option<u64> {
-    let pos = reader.stream_position().ok()?;
+fn read_vint<R: Read + Seek>(reader: &mut TrackedReader<'_, R>, limit: u64) -> Option<u64> {
+    let pos = reader.pos()?;
     if pos >= limit {
         return None;
     }
@@ -529,7 +614,7 @@ fn read_vint<R: Read + Seek>(reader: &mut R, limit: u64) -> Option<u64> {
     Some(value)
 }
 
-fn read_uint<R: Read>(reader: &mut R, size: u64) -> Option<u64> {
+fn read_uint<R: Read + Seek>(reader: &mut TrackedReader<'_, R>, size: u64) -> Option<u64> {
     if size > 8 {
         return None;
     }
@@ -539,13 +624,16 @@ fn read_uint<R: Read>(reader: &mut R, size: u64) -> Option<u64> {
     Some(u64::from_be_bytes(buf))
 }
 
-fn read_string<R: Read>(reader: &mut R, size: u64) -> Option<String> {
+fn read_string<R: Read + Seek>(reader: &mut TrackedReader<'_, R>, size: u64) -> Option<String> {
     let bytes = read_bytes_bounded(reader, size)?;
     let trimmed = bytes.split(|&b| b == 0).next().unwrap_or(&bytes);
     Some(String::from_utf8_lossy(trimmed).into_owned())
 }
 
-fn read_bytes_bounded<R: Read>(reader: &mut R, size: u64) -> Option<Vec<u8>> {
+fn read_bytes_bounded<R: Read + Seek>(
+    reader: &mut TrackedReader<'_, R>,
+    size: u64,
+) -> Option<Vec<u8>> {
     let len = usize::try_from(size).ok()?;
     if len > MAX_ELEMENT_BYTES {
         return None;
