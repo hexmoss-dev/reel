@@ -5,6 +5,7 @@ mod mkv;
 mod mp4;
 
 use std::{
+    borrow::Cow,
     fmt::Write as _,
     fs,
     io::{self, Read},
@@ -195,13 +196,26 @@ pub fn extract_embedded_subtitles(video_path: &Path) -> Vec<LoadedSubtitle> {
     if file.read_exact(&mut header).is_err() {
         return Vec::new();
     }
-    let mut reader = std::io::BufReader::new(file);
+    let mut reader = std::io::BufReader::with_capacity(64 * 1024, file);
     if header[..4] == [0x1A, 0x45, 0xDF, 0xA3] {
         mkv::extract_from_reader(&mut reader).unwrap_or_default()
     } else if ISOBMFF_TOP_BOXES.iter().any(|kind| header[4..8] == *kind) {
         mp4::extract_from_reader(&mut reader).unwrap_or_default()
     } else {
         Vec::new()
+    }
+}
+
+fn normalize_line_endings(raw: &str) -> Cow<'_, str> {
+    let bytes = raw.as_bytes();
+    let has_bare_cr = bytes
+        .iter()
+        .enumerate()
+        .any(|(idx, &byte)| byte == b'\r' && bytes.get(idx + 1) != Some(&b'\n'));
+    if has_bare_cr {
+        Cow::Owned(raw.replace("\r\n", "\n").replace('\r', "\n"))
+    } else {
+        Cow::Borrowed(raw)
     }
 }
 
@@ -216,14 +230,16 @@ pub fn normalize_subtitle_text(path: Option<&Path>, raw: &str) -> String {
     if is_ass_ext || stripped.trim_start().starts_with("[Script Info]") {
         return parse_ass_to_vtt(stripped);
     }
-    let normalized = stripped.replace("\r\n", "\n").replace('\r', "\n");
+    let normalized = normalize_line_endings(stripped);
     let mut out = String::with_capacity(normalized.len());
     for line in normalized.lines() {
         let trimmed = line.trim();
         if trimmed.contains("-->") || trimmed.starts_with("WEBVTT") || trimmed.is_empty() {
             out.push_str(line);
+        } else if !line.contains(['{', '\\']) {
+            out.push_str(trimmed);
         } else {
-            out.push_str(&strip_ass_tags(line));
+            append_stripped_ass_tags(line, &mut out);
         }
         out.push('\n');
     }
@@ -233,7 +249,21 @@ pub fn normalize_subtitle_text(path: Option<&Path>, raw: &str) -> String {
 /// Strips ASS/SSA override blocks (`{...}`), drawing commands (`\p1`..`\p0`),
 /// and converts ASS line-break/space escapes (`\N`, `\n`, `\h`) to plain text.
 pub fn strip_ass_tags(raw: &str) -> String {
+    if !raw.contains(['{', '\\']) {
+        if !raw.contains('\n') {
+            return raw.trim().to_owned();
+        }
+        let mut out = String::with_capacity(raw.len());
+        append_trimmed_non_empty_lines(raw, &mut out);
+        return out;
+    }
     let mut out = String::with_capacity(raw.len());
+    append_stripped_ass_tags(raw, &mut out);
+    out
+}
+
+fn append_stripped_ass_tags(raw: &str, out: &mut String) {
+    let mut scratch = String::with_capacity(raw.len());
     let mut rest = raw;
     let mut drawing = false;
 
@@ -250,16 +280,23 @@ pub fn strip_ass_tags(raw: &str) -> String {
         let next_brace = rest.find('{').unwrap_or(rest.len());
         let chunk = &rest[..next_brace];
         if !drawing {
-            append_ass_escapes(chunk, &mut out);
+            append_ass_escapes(chunk, &mut scratch);
         }
         rest = &rest[next_brace..];
     }
 
-    out.lines()
-        .map(str::trim)
-        .filter(|line| !line.is_empty())
-        .collect::<Vec<_>>()
-        .join("\n")
+    append_trimmed_non_empty_lines(&scratch, out);
+}
+
+fn append_trimmed_non_empty_lines(src: &str, out: &mut String) {
+    let mut first = true;
+    for line in src.lines().map(str::trim).filter(|line| !line.is_empty()) {
+        if !first {
+            out.push('\n');
+        }
+        out.push_str(line);
+        first = false;
+    }
 }
 
 fn update_drawing_mode(tag_body: &str, drawing: &mut bool) {
@@ -299,7 +336,7 @@ fn append_ass_escapes(chunk: &str, out: &mut String) {
 
 /// Parses an ASS/SSA script into plain-text `WebVTT`.
 pub fn parse_ass_to_vtt(raw: &str) -> String {
-    let normalized = raw.replace("\r\n", "\n").replace('\r', "\n");
+    let normalized = normalize_line_endings(raw);
     let mut in_events = false;
     let mut start_col: Option<usize> = None;
     let mut end_col: Option<usize> = None;
@@ -342,11 +379,23 @@ fn parse_ass_dialogue(
     end_col: usize,
     text_col: usize,
 ) -> Option<PlainCue> {
-    let fields: Vec<&str> = dialogue.splitn(text_col + 1, ',').collect();
-    let start = parse_ass_time(fields.get(start_col)?.trim())?;
-    let end = parse_ass_time(fields.get(end_col)?.trim())?;
-    let raw_text = fields.get(text_col)?;
-    let plain = strip_ass_tags(raw_text);
+    let mut start_field = None;
+    let mut end_field = None;
+    let mut text_field = None;
+    for (idx, field) in dialogue.splitn(text_col + 1, ',').enumerate() {
+        if idx == start_col {
+            start_field = Some(field);
+        }
+        if idx == end_col {
+            end_field = Some(field);
+        }
+        if idx == text_col {
+            text_field = Some(field);
+        }
+    }
+    let start = parse_ass_time(start_field?.trim())?;
+    let end = parse_ass_time(end_field?.trim())?;
+    let plain = strip_ass_tags(text_field?);
     if end <= start || plain.is_empty() {
         return None;
     }
@@ -381,31 +430,32 @@ fn parse_ass_time(raw: &str) -> Option<Duration> {
 
 /// Converts a slice of [`PlainCue`] items into `WebVTT` text.
 pub(crate) fn cues_to_vtt(cues: &[PlainCue]) -> String {
-    let mut vtt = String::from("WEBVTT\n\n");
+    let mut vtt = String::with_capacity(8 + cues.len().saturating_mul(64));
+    vtt.push_str("WEBVTT\n\n");
     for cue in cues {
-        if cue.end <= cue.start || cue.text.trim().is_empty() {
+        let trimmed = cue.text.trim();
+        if cue.end <= cue.start || trimmed.is_empty() {
             continue;
         }
-        let _ = writeln!(
-            vtt,
-            "{} --> {}\n{}\n",
-            format_vtt_timestamp(cue.start),
-            format_vtt_timestamp(cue.end),
-            cue.text.trim()
-        );
+        write_vtt_timestamp(&mut vtt, cue.start);
+        vtt.push_str(" --> ");
+        write_vtt_timestamp(&mut vtt, cue.end);
+        vtt.push('\n');
+        vtt.push_str(trimmed);
+        vtt.push_str("\n\n");
     }
     vtt
 }
 
 /// Formats a [`Duration`] as `HH:MM:SS.mmm` for `WebVTT`.
-pub(crate) fn format_vtt_timestamp(duration: Duration) -> String {
+fn write_vtt_timestamp(out: &mut String, duration: Duration) {
     let total_millis = duration.as_millis();
     let millis = total_millis % 1000;
     let total_secs = total_millis / 1000;
     let seconds = total_secs % 60;
     let minutes = (total_secs / 60) % 60;
     let hours = total_secs / 3600;
-    format!("{hours:02}:{minutes:02}:{seconds:02}.{millis:03}")
+    let _ = write!(out, "{hours:02}:{minutes:02}:{seconds:02}.{millis:03}");
 }
 
 fn extract_language_tag(suffix: &str) -> Option<String> {

@@ -286,6 +286,8 @@ fn read_subtitle_samples<R: Read + Seek>(
     let timings = expand_timings(&table.stts, locations.len());
     let mut cues = Vec::new();
     let mut track_text_bytes = 0_usize;
+    let mut payload = Vec::new();
+    let mut cur_pos: Option<u64> = None;
 
     for ((offset, size), (start_ticks, dur_ticks)) in locations.into_iter().zip(timings) {
         if cues.len() >= MAX_CUES
@@ -297,13 +299,35 @@ fn read_subtitle_samples<R: Read + Seek>(
         if size == 0 || (size as usize) > MAX_SAMPLE_BYTES {
             continue;
         }
-        let Ok(_) = reader.seek(SeekFrom::Start(offset)) else {
-            break;
-        };
-        let mut payload = vec![0_u8; size as usize];
+        if cur_pos != Some(offset) {
+            let skipped = if let Some(pos) = cur_pos
+                && offset > pos
+                && offset - pos <= 16 * 1024
+            {
+                let mut remaining = (offset - pos) as usize;
+                let mut scratch = [0_u8; 4096];
+                let mut ok = true;
+                while remaining > 0 {
+                    let chunk = remaining.min(scratch.len());
+                    if reader.read_exact(&mut scratch[..chunk]).is_err() {
+                        ok = false;
+                        break;
+                    }
+                    remaining -= chunk;
+                }
+                ok
+            } else {
+                reader.seek(SeekFrom::Start(offset)).is_ok()
+            };
+            if !skipped {
+                break;
+            }
+        }
+        payload.resize(size as usize, 0);
         if reader.read_exact(&mut payload).is_err() {
             break;
         }
+        cur_pos = Some(offset.saturating_add(u64::from(size)));
         let text = decode_sample_text(&payload, format);
         if text.is_empty() || dur_ticks == 0 {
             continue;
