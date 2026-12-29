@@ -7,7 +7,7 @@
 
 Name:           reel
 # The release workflow and Copr set Version to the tag they build.
-Version:        0.4.3
+Version:        0.4.4
 Release:        1%{?dist}
 Summary:        Watch videos
 
@@ -142,6 +142,11 @@ test -x %{buildroot}%{_bindir}/reel
 %{_datadir}/icons/hicolor/symbolic/apps/%{app_id}-symbolic.svg
 
 %changelog
+* Tue Dec 29 2026 sachesi <xsachesi@pm.me> - 0.4.4-1
+- Register video/matroska MIME type and require meridian-picture-loader
+- Bound subtitle extraction and folder discovery, terminate yt-dlp process groups on cancel, and guard atomic state saves
+- Build against meridian-toolkit and meridian-media 0.10.0
+
 * Sat Dec 26 2026 sachesi <xsachesi@pm.me> - 0.4.3-1
 - Confirm before clearing recent history, stop periodic progress saves while paused or ended, and bound state and MP4 subtitle reads
 - Build against meridian-toolkit and meridian-media 0.9.0

@@ -77,6 +77,13 @@
     </screenshot>
   </screenshots>
   <releases>
+    <release version="0.4.4" date="2026-12-29">
+      <description>
+        <p>Video Player registers the video/matroska MIME type, stops yt-dlp resolution immediately and terminates its subprocess group on cancel or timeout, bounds external and embedded subtitle reads and large-folder scans so malformed files or oversized directories do not stall startup, protects state saves against symlink targets, and builds against meridian-toolkit and meridian-media 0.10.0.</p>
+        <p xml:lang="uk">Відеоплеєр реєструє MIME-тип video/matroska, миттєво зупиняє розв'язання посилань yt-dlp із завершенням усієї групи підпроцесів при скасуванні або тайм-ауті, обмежує читання зовнішніх і вбудованих субтитрів та сканування великих тек, щоб пошкоджені файли чи переповнені каталоги не затримували запуск, захищає збереження стану від символічних посилань і збирається з meridian-toolkit та meridian-media 0.10.0.</p>
+        <p xml:lang="ru">Видеоплеер регистрирует MIME-тип video/matroska, мгновенно останавливает разрешение ссылок yt-dlp с завершением всей группы подпроцессов при отмене или тайм-ауте, ограничивает чтение внешних и встроенных субтитров и сканирование больших папок, чтобы повреждённые файлы или переполненные каталоги не задерживали запуск, защищает сохранение состояния от символических ссылок и собирается с meridian-toolkit и meridian-media 0.10.0.</p>
+      </description>
+    </release>
     <release version="0.4.3" date="2026-12-26">
       <description>
         <p>Clearing recent history asks for confirmation with item and saved-position counts, playback no longer rewrites progress on disk while paused or ended, toolbar hover tracking skips per-pixel pointer updates over playing video, MP4 subtitle extraction caps at 32 tracks, state loading rejects non-regular or oversized files, and Video Player builds against meridian-toolkit and meridian-media 0.9.0.</p>
