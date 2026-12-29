@@ -1,4 +1,5 @@
 mod chrome;
+mod menu_bar;
 mod opening;
 #[cfg(test)]
 mod tests;

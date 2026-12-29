@@ -31,13 +31,24 @@ fn main() -> ExitCode {
         .with_writer(std::io::stderr)
         .init();
 
+    Program::new(ID)
+        .name(tr!("app-title"))
+        .size(960, 600)
+        .min_size(400, 320)
+        .about(app_about())
+        .on_open(targets_to_messages)
+        .run(|sender| Reel::new(sender, default_state_file(), true))
+}
+
+pub(crate) fn app_about() -> About {
     let translators = tr!("translator-credits");
     let translators = if translators == "translator-credits" {
         String::new()
     } else {
         translators
     };
-    let about = About::default()
+    About::default()
+        .name(tr!("app-title"))
         .icon(ID)
         .version(env!("CARGO_PKG_VERSION"))
         .website("https://github.com/hexmoss-dev/reel")
@@ -45,15 +56,7 @@ fn main() -> ExitCode {
         .license("GPL-3.0-or-later")
         .copyright("© sachesi")
         .comments(tr!("about-summary"))
-        .translators(translators);
-
-    Program::new(ID)
-        .name(tr!("app-title"))
-        .size(960, 600)
-        .min_size(400, 320)
-        .about(about)
-        .on_open(targets_to_messages)
-        .run(|sender| Reel::new(sender, default_state_file(), true))
+        .translators(translators)
 }
 
 /// Maps CLI arguments and second-instance `Program::on_open` targets into messages.

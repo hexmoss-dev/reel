@@ -4,7 +4,7 @@ use meridian_toolkit::{TOOLBAR, prelude::*, toolbar_height, video::VideoEvent};
 
 use crate::{tr, ui};
 
-use super::{Message, Reel, Session};
+use super::{Message, Reel, Session, menu_bar};
 
 const DEFAULT_WIDTH: f32 = 960.0;
 const DEFAULT_HEIGHT: f32 = 600.0;
@@ -84,32 +84,6 @@ impl Reel {
         self.sender.fullscreen(fullscreen);
     }
 
-    fn menu(&self) -> Vec<Vec<MenuItem<Message>>> {
-        let mut open_section = vec![
-            MenuItem::new(tr!("action-open-file"), Message::ChooseFile),
-            MenuItem::new(tr!("action-open-url"), Message::ShowUrlDialog),
-            MenuItem::new(tr!("action-paste"), Message::Paste),
-        ];
-        if matches!(self.session, Session::Playing(_)) {
-            open_section.push(MenuItem::new(
-                tr!("action-load-subtitles"),
-                Message::ChooseSubtitleFile,
-            ));
-        }
-        let mut sections = vec![open_section];
-        if matches!(self.session, Session::Playing(_)) {
-            sections.push(vec![MenuItem::new(
-                tr!("action-back-to-start"),
-                Message::BackToStart,
-            )]);
-        } else if !self.state.recents.is_empty() {
-            sections.push(vec![
-                MenuItem::new(tr!("action-clear-recents"), Message::ClearRecents).destructive(),
-            ]);
-        }
-        sections
-    }
-
     fn shortcuts() -> Vec<ShortcutSection> {
         SHORTCUT_SECTIONS
             .get_or_init(|| {
@@ -185,7 +159,8 @@ impl App for Reel {
 
         let mut body = Body::page(ui::build_page(self, cx))
             .window_title(window_title)
-            .menu(self.menu())
+            .menu(menu_bar::quick_menu(self))
+            .menu_bar(menu_bar::build(self))
             .shortcuts(Self::shortcuts())
             .on_window_change(Message::WindowChanged)
             .on_close(Message::CloseRequested);

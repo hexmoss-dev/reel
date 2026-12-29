@@ -19,7 +19,10 @@ quick-open-hint = Drop a video or subtitle file anywhere, or paste with Ctrl+V.
 
 action-open = Open
 action-play = Play
+action-pause = Pause
 action-resume = Resume
+action-mute = Mute
+action-subtitles-off = Off
 action-open-file = Open File…
 action-open-url = Open URL…
 action-paste = Paste Link or File
@@ -32,6 +35,14 @@ action-retry = Try Again
 action-cancel = Cancel
 action-enter-fullscreen = Fullscreen
 action-exit-fullscreen = Exit Fullscreen
+
+menu-file = File
+menu-audio = Audio
+menu-subtitles = Subtitles
+menu-view = View
+menu-playback-speed = Playback Speed
+menu-audio-track = Audio Track
+menu-quality = Quality
 
 dialog-open-file-title = Open Video
 dialog-open-subtitle-title = Load Subtitle File
