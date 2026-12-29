@@ -20,7 +20,10 @@ quick-open-hint = Перетягніть відео чи субтитри сюд
 
 action-open = Відкрити
 action-play = Відтворити
+action-pause = Пауза
 action-resume = Продовжити
+action-mute = Вимкнути звук
+action-subtitles-off = Вимк.
 action-open-file = Відкрити файл…
 action-open-url = Відкрити URL…
 action-paste = Вставити посилання або файл
@@ -33,6 +36,14 @@ action-retry = Спробувати ще раз
 action-cancel = Скасувати
 action-enter-fullscreen = На весь екран
 action-exit-fullscreen = Вийти з повноекранного режиму
+
+menu-file = Файл
+menu-audio = Аудіо
+menu-subtitles = Субтитри
+menu-view = Перегляд
+menu-playback-speed = Швидкість відтворення
+menu-audio-track = Звукова доріжка
+menu-quality = Якість
 
 dialog-open-file-title = Відкрити відео
 dialog-open-subtitle-title = Завантажити файл субтитрів

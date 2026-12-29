@@ -390,7 +390,7 @@ fn build_test_mp4_bytes_with_secs(
     [ftyp, mdat, mp4_box(*b"moov", &moov_children.concat())].concat()
 }
 
-fn write_test_mp4(dir: &Path, name: &str) -> PathBuf {
+pub(crate) fn write_test_mp4(dir: &Path, name: &str) -> PathBuf {
     let bytes = build_test_mp4_bytes(Some((64, 64)), &[*b"eng", *b"ukr"], true);
     let path = dir.join(name);
     fs::write(&path, bytes).unwrap();
