@@ -1478,7 +1478,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "087e207435e6050ff25018086db1fb5ff3363cdd3a018ccb3c82efabc162e206"
 dependencies = [
  "meridian-config-derive",
- "meridian-dirs 0.11.0",
+ "meridian-dirs",
  "meridian-files",
  "rustix",
  "serde",
@@ -1507,7 +1507,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cd514e347e6724bf492d8626909029786d2f903d61fbf53c20f3e178adfe3643"
 dependencies = [
  "libc",
- "meridian-dirs 0.11.0",
+ "meridian-dirs",
  "meridian-files",
  "rustix",
  "serde",
@@ -1527,12 +1527,6 @@ dependencies = [
 
 [[package]]
 name = "meridian-dirs"
-version = "0.10.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0faa4efb9ff0fbc10cbf623cd87dbdffc845cc2cd9b16629d913c6975407d31c"
-
-[[package]]
-name = "meridian-dirs"
 version = "0.11.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "44677dbca8f63c0ccd9d4d14862c7bcbb62fb13976f389aa09e426bfcab248fd"
@@ -1546,24 +1540,11 @@ dependencies = [
  "async-io",
  "jiff",
  "md-5",
- "meridian-dirs 0.11.0",
+ "meridian-dirs",
  "rustix",
  "tempfile",
  "thiserror",
  "tracing",
-]
-
-[[package]]
-name = "meridian-i18n"
-version = "0.10.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "736cbbf7439a7080e2531b015601119aa41f4004e729dc96588175fa0e79d43c"
-dependencies = [
- "fluent-bundle",
- "meridian-dirs 0.10.0",
- "rustix",
- "tracing",
- "unic-langid",
 ]
 
 [[package]]
@@ -1573,7 +1554,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0672b52742e643def4dc3395fce96ec4d040ce3e0c71faa4ba918a3af90be1ed"
 dependencies = [
  "fluent-bundle",
- "meridian-dirs 0.11.0",
+ "meridian-dirs",
  "rustix",
  "tracing",
  "unic-langid",
@@ -1585,7 +1566,7 @@ version = "0.11.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "43f6e98139d1ba32a72ff64771a06560d109ff55991fe1b37b1c512c4620274f"
 dependencies = [
- "meridian-dirs 0.11.0",
+ "meridian-dirs",
  "rustix",
  "tracing",
 ]
@@ -1727,7 +1708,7 @@ dependencies = [
  "futures-util",
  "meridian-accent",
  "meridian-config",
- "meridian-dirs 0.11.0",
+ "meridian-dirs",
  "meridian-loop",
  "meridian-motion",
  "tracing",
@@ -1761,9 +1742,9 @@ dependencies = [
  "meridian-config",
  "meridian-desktop",
  "meridian-device",
- "meridian-dirs 0.11.0",
+ "meridian-dirs",
  "meridian-files",
- "meridian-i18n 0.11.0",
+ "meridian-i18n",
  "meridian-loop",
  "meridian-media",
  "meridian-motion",
@@ -2317,8 +2298,8 @@ version = "0.4.4"
 dependencies = [
  "fluent-syntax",
  "meridian-desktop",
- "meridian-dirs 0.11.0",
- "meridian-i18n 0.10.0",
+ "meridian-dirs",
+ "meridian-i18n",
  "meridian-loop",
  "meridian-media",
  "meridian-toolkit",
