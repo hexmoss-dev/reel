@@ -77,6 +77,13 @@
     </screenshot>
   </screenshots>
   <releases>
+    <release version="0.5.1" date="2026-12-30">
+      <description>
+        <p>Video Player builds against meridian-toolkit and meridian-media 0.11.2, keeping playback controls visible when tapping transport buttons, slider touch-slop margins, or overlaid toolbar controls on touchscreens, pinning inline submenus in place, and fading scrolled toolbar header bands smoothly.</p>
+        <p xml:lang="uk">Відеоплеєр збирається з meridian-toolkit і meridian-media 0.11.2: елементи керування відтворенням залишаються видимими під час торкання кнопок, країв повзунків чи кнопок верхньої панелі на сенсорних екранах, вбудовані підменю залишаються на місці, а прокручувана верхня панель змінюється плавно.</p>
+        <p xml:lang="ru">Видеоплеер собирается с meridian-toolkit и meridian-media 0.11.2: элементы управления воспроизведением остаются видимыми при касании кнопок, краёв ползунков или кнопок верхней панели на сенсорных экранах, встроенные подменю остаются на месте, а прокручиваемая верхняя панель переключается плавно.</p>
+      </description>
+    </release>
     <release version="0.5.0" date="2026-12-30">
       <description>
         <p>Video Player publishes File, Playback, Audio, Subtitles, and View menus through the desktop global menu bar, mirrors playback speed, audio and subtitle track selection, stream quality, mute, and fullscreen toggles, folds those menus into the window menu when no global menu host is active, and builds against meridian-toolkit, meridian-media, meridian-desktop, meridian-dirs, meridian-loop, and meridian-i18n 0.11.0.</p>
