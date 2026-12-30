@@ -7,7 +7,7 @@
 
 Name:           reel
 # The release workflow and Copr set Version to the tag they build.
-Version:        0.4.4
+Version:        0.5.0
 Release:        1%{?dist}
 Summary:        Watch videos
 
@@ -142,6 +142,10 @@ test -x %{buildroot}%{_bindir}/reel
 %{_datadir}/icons/hicolor/symbolic/apps/%{app_id}-symbolic.svg
 
 %changelog
+* Wed Dec 30 2026 sachesi <xsachesi@pm.me> - 0.5.0-1
+- Publish File, Playback, Audio, Subtitles, and View menus through the global menu bar and fold them into the window menu when inactive
+- Build against meridian-toolkit, meridian-media, meridian-desktop, meridian-dirs, meridian-loop, and meridian-i18n 0.11.0
+
 * Tue Dec 29 2026 sachesi <xsachesi@pm.me> - 0.4.4-1
 - Register video/matroska MIME type and require meridian-picture-loader
 - Bound subtitle extraction and folder discovery, terminate yt-dlp process groups on cancel, and guard atomic state saves

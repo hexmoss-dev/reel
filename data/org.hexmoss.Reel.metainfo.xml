@@ -77,6 +77,13 @@
     </screenshot>
   </screenshots>
   <releases>
+    <release version="0.5.0" date="2026-12-30">
+      <description>
+        <p>Video Player publishes File, Playback, Audio, Subtitles, and View menus through the desktop global menu bar, mirrors playback speed, audio and subtitle track selection, stream quality, mute, and fullscreen toggles, folds those menus into the window menu when no global menu host is active, and builds against meridian-toolkit, meridian-media, meridian-desktop, meridian-dirs, meridian-loop, and meridian-i18n 0.11.0.</p>
+        <p xml:lang="uk">Відеоплеєр публікує меню «Файл», «Відтворення», «Звук», «Субтитри» та «Вигляд» у глобальній панелі меню робочого столу, дублює швидкість відтворення, вибір аудіо- й субтитрових доріжок, якість потоку, вимкнення звуку та повноекранний режим, згортає ці меню у меню вікна за відсутності глобальної панелі меню й збирається з meridian-toolkit, meridian-media, meridian-desktop, meridian-dirs, meridian-loop і meridian-i18n 0.11.0.</p>
+        <p xml:lang="ru">Видеоплеер публикует меню «Файл», «Воспроизведение», «Звук», «Субтитры» и «Вид» в глобальной строке меню рабочего стола, отражает скорость воспроизведения, выбор звуковых и субтитровых дорожек, качество потока, отключение звука и полноэкранный режим, сворачивает эти меню в меню окна при отсутствии глобальной панели меню и собирается с meridian-toolkit, meridian-media, meridian-desktop, meridian-dirs, meridian-loop и meridian-i18n 0.11.0.</p>
+      </description>
+    </release>
     <release version="0.4.4" date="2026-12-29">
       <description>
         <p>Video Player registers the video/matroska MIME type, stops yt-dlp resolution immediately and terminates its subprocess group on cancel or timeout, bounds external and embedded subtitle reads and large-folder scans so malformed files or oversized directories do not stall startup, protects state saves against symlink targets, and builds against meridian-toolkit and meridian-media 0.10.0.</p>
