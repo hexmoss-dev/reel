@@ -13,12 +13,12 @@ name = "reel"
 path = "src/main.rs"
 
 [dependencies]
-meridian-desktop = "0.10.0"
-meridian-dirs = "0.10.0"
+meridian-desktop = "0.11.0"
+meridian-dirs = "0.11.0"
 meridian-i18n = "0.10.0"
-meridian-loop = "0.10.0"
-meridian-media = { version = "0.10.0", features = ["video", "audio", "streaming", "symphonia"] }
-meridian-toolkit = { version = "0.10.0", features = ["video", "streaming"] }
+meridian-loop = "0.11.0"
+meridian-media = { version = "0.11.0", features = ["video", "audio", "streaming", "symphonia"] }
+meridian-toolkit = { version = "0.11.0", features = ["video", "streaming"] }
 rustix = { version = "1.1", features = ["event", "fs", "process"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -28,7 +28,7 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 
 [dev-dependencies]
 fluent-syntax = "0.12"
-meridian-toolkit = { version = "0.10.0", features = ["video", "streaming", "testing"] }
+meridian-toolkit = { version = "0.11.0", features = ["video", "streaming", "testing"] }
 tempfile = "3"
 
 [lints.rust]
