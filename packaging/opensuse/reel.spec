@@ -5,7 +5,7 @@
 
 Name:           reel
 # OBS reads Version directly from this spec on main and numbers Release automatically.
-Version:        0.5.1
+Version:        0.5.2
 Release:        0
 Summary:        Watch videos
 
@@ -149,5 +149,9 @@ test -x %{buildroot}%{_bindir}/reel
 %{_datadir}/icons/hicolor/symbolic/apps/%{app_id}-symbolic.svg
 
 %changelog
+* Fri Jan 01 2027 sachesi <xsachesi@pm.me> - 0.5.2-0
+- Build against meridian-toolkit, meridian-media, and meridian crates 0.12.1 with runtime VA-API hardware video decoding
+- Add openSUSE OBS and Arch AUR packaging
+
 * Thu Dec 31 2026 sachesi <xsachesi@pm.me> - 0.5.1-0
 - Package reel 0.5.1 for openSUSE OBS

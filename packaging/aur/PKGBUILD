@@ -3,7 +3,7 @@
 # pkgver and sha256sums are filled in by .github/workflows/aur.yml for each release.
 pkgname=meridian-reel
 _name=reel
-pkgver=0.5.1
+pkgver=0.5.2
 pkgrel=1
 pkgdesc='Video player of the Meridian desktop'
 arch=('x86_64' 'aarch64')
