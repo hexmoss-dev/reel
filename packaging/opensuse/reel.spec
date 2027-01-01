@@ -24,6 +24,8 @@ BuildRequires:  cargo
 BuildRequires:  clang-devel
 BuildRequires:  desktop-file-utils
 BuildRequires:  gcc
+BuildRequires:  hicolor-icon-theme
+BuildRequires:  memory-constraints
 BuildRequires:  pkgconfig
 BuildRequires:  rust >= 1.92
 BuildRequires:  pkgconfig(fontconfig)
@@ -89,6 +91,9 @@ PY
 %endif
 
 %build
+# Limit concurrent thin-LTO debuginfo=1 rustc links by available worker memory.
+%limit_build -m 6144
+export CARGO_BUILD_JOBS="%{_smp_build_ncpus}"
 export CARGO_HOME="$PWD/.cargo-home"
 export LIBEXECDIR="%{_libexecdir}"
 # Undo -flto=auto from optflags so C archives built by cc-rs link cleanly with rustc.
