@@ -7,6 +7,18 @@ Fedora 44, 45, and Rawhide, from the Copr project [sachesi/meridian](https://cop
     sudo dnf copr enable sachesi/meridian
     sudo dnf install reel
 
+openSUSE Tumbleweed and Slowroll, from the OBS project [home:sachesi:meridian](https://build.opensuse.org/project/show/home:sachesi:meridian) (replace `openSUSE_Tumbleweed` with `openSUSE_Slowroll` for Slowroll, or `openSUSE_Factory_ARM` on aarch64):
+
+    sudo zypper addrepo https://download.opensuse.org/repositories/home:/sachesi:/meridian/openSUSE_Tumbleweed/home:sachesi:meridian.repo
+    sudo zypper refresh
+    sudo zypper install reel
+
+Arch Linux, from the AUR package [meridian-reel](https://aur.archlinux.org/packages/meridian-reel):
+
+    git clone https://aur.archlinux.org/meridian-reel.git
+    cd meridian-reel
+    makepkg -si
+
 Vendored source archives and checksums are attached to each [release](https://github.com/hexmoss-dev/reel/releases).
 
 ## What you need
